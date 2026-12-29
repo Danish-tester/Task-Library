@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>The Library</title>
+    <meta name="description" content="A calm personal planner with wooden shelves, focus timer, working-day timetable, Classic Light and Dark Oak modes, and Saturn your gentle AI companion." />
+    <meta property="og:title" content="The Library" />
+    <meta property="og:description" content="A calm personal planner with wooden shelves, focus timer, working-day timetable, Classic Light and Dark Oak modes, and Saturn your gentle AI companion." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#FAF6EF" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="The Library" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=Fraunces:ital,opsz,wght@0,9..144,500;0,9..144,600;0,9..144,700;1,9..144,500;1,9..144,600&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <script>
+      (function () {
+        try {
+          var raw = localStorage.getItem('daily_assistant_dec17_2026_v1');
+          if (!raw) return;
+          var parsed = JSON.parse(raw);
+          var mode = parsed && parsed.preferences && parsed.preferences.themeMode;
+          var glow = parsed && parsed.preferences && parsed.preferences.darkGlowIntensity;
+          if (mode === 'dark') {
+            document.documentElement.classList.add('dark');
+            if (glow === 'vivid') document.documentElement.classList.add('glow-vivid');
+            var meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) meta.setAttribute('content', '#0F1216');
+          }
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body class="text-[var(--ink-body)] antialiased selection:bg-[#1D4A2E]/20 dark:selection:bg-[#D9B568]/25 selection:text-[var(--ink-strong)]">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
+
