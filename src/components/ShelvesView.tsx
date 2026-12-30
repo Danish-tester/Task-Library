@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import {
   ArrowRight,
+  BookOpen,
   Check,
   Edit3,
   Flame,
@@ -16,6 +17,8 @@ import {
   formatTime12h,
   getAccentMeta,
   getTaskTargetTimestamp,
+  isTaskCarriedOver,
+  isTaskDueOnActiveDay,
 } from '../utils/schedule';
 import {
   formatDurationCompact,
@@ -108,10 +111,15 @@ export function ShelvesView({
       const allForShelf = tasks
         .filter((t) => t.shelfId === shelf.id)
         .sort((a, b) => a.time.localeCompare(b.time));
-      const completed = allForShelf.filter((t) => t.completed).length;
+      const dueToday = allForShelf.filter(
+        (t) => isTaskDueOnActiveDay(t, activeDateIso) || t.completed,
+      );
+      const completed = dueToday.filter((t) => t.completed).length;
 
       const visible = allForShelf.filter((t) => {
-        if (filterMode === 'open' && t.completed) return false;
+        if (filterMode === 'open' && (t.completed || !isTaskDueOnActiveDay(t, activeDateIso))) {
+          return false;
+        }
         if (filterMode === 'done' && !t.completed) return false;
         if (query) {
           const matchTitle = t.title.toLowerCase().includes(query);
@@ -126,14 +134,63 @@ export function ShelvesView({
         shelf,
         allForShelf,
         visible,
-        total: allForShelf.length,
+        total: dueToday.length,
         completed,
       };
     });
-  }, [shelves, tasks, filterMode, query]);
+  }, [shelves, tasks, activeDateIso, filterMode, query]);
 
   const hasActiveFilter = Boolean(query) || filterMode !== 'all';
   const totalVisibleMatches = shelfBlocks.reduce((sum, b) => sum + b.visible.length, 0);
+
+  if (shelves.length === 0 && tasks.length === 0) {
+    return (
+      <div data-testid="shelves-view" className="flex flex-col gap-5">
+        <section
+          data-testid="shelves-empty-state"
+          className="themed-card rounded-2xl px-6 py-12 sm:py-16 text-center flex flex-col items-center gap-4"
+        >
+          <span
+            aria-hidden="true"
+            className="w-12 h-12 rounded-2xl bg-[#EFE8DA] dark:bg-[#23201B] border border-[#BFAD85]/45 dark:border-[#D9B568]/25 text-[#1D4A2E] dark:text-[#D9B568] inline-flex items-center justify-center"
+          >
+            <BookOpen className="w-6 h-6" />
+          </span>
+
+          <div className="max-w-[420px] flex flex-col gap-1.5">
+            <p className="catalog-kicker">{formatPersonalizedGreeting(userName, now)}</p>
+            <h1 className="font-display text-[26px] sm:text-[30px] leading-tight font-semibold text-[#1C261F] dark:text-[#F4ECE0]">
+              Your library starts empty
+            </h1>
+            <p className="text-[13.5px] leading-relaxed text-[#6E6050] dark:text-[#A99F92]">
+              No sample tasks or filler shelves. Create your first shelf to organize daily blocks, or pin a recurring goal in Timetable.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+            <button
+              type="button"
+              data-testid="shelves-create-first-btn"
+              onClick={onNewShelf}
+              className="library-dark-btn min-h-[42px] px-5 rounded-xl text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              <span>Create First Shelf</span>
+            </button>
+            <button
+              type="button"
+              data-testid="shelves-open-timetable-btn"
+              onClick={onOpenTimetable}
+              className="library-blue-btn min-h-[42px] px-4 rounded-xl text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+            >
+              <span>Open Timetable</span>
+              <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        </section>
+      </div>
+    );
+  }
 
   return (
     <div data-testid="shelves-view" className="flex flex-col gap-5">
@@ -158,7 +215,7 @@ export function ShelvesView({
                     : ''}
                 </span>
               </div>
-            ) : tasks.some((t) => !t.completed) ? (
+            ) : tasks.some((t) => !t.completed && isTaskDueOnActiveDay(t, activeDateIso)) ? (
               <p className="font-display italic text-[19px] leading-tight font-medium text-[#5C4939] dark:text-[#D9B568] mt-0.5">
                 No more upcoming blocks today — finish what fits.
               </p>
@@ -173,7 +230,7 @@ export function ShelvesView({
             type="button"
             data-testid="shelves-jump-focus-btn"
             onClick={onOpenFocus}
-            className="library-blue-btn min-h-[40px] px-3.5 rounded-xl text-[12.5px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+            className="library-blue-btn min-h-[44px] px-4 rounded-xl text-[12.5px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <span>Focus</span>
             <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
@@ -412,15 +469,29 @@ export function ShelvesView({
                           ? getRecurrenceLabel(task.recurrence)
                           : '';
 
+                      const isDueToday = isTaskDueOnActiveDay(task, activeDateIso);
+                      const isOffToday = !task.completed && !isDueToday;
+                      const isCarriedOver = isTaskCarriedOver(task, activeDateIso);
                       const isUrgentStamp =
                         !task.completed &&
+                        isDueToday &&
                         (countdown.state === 'due' || countdown.state === 'overdue');
 
                       const statusColor = task.completed
                         ? 'text-[#1D4A2E] dark:text-[#6BCB92]'
-                        : countdown.state === 'imminent'
-                          ? 'text-[#235473] dark:text-[#89BFE0]'
-                          : 'text-[#6E6050] dark:text-[#A99F92]';
+                        : isOffToday
+                          ? 'text-[#7E6C59] dark:text-[#8E8477]'
+                          : isCarriedOver
+                            ? 'text-[#8E5B17] dark:text-[#D9B568]'
+                            : countdown.state === 'imminent'
+                              ? 'text-[#235473] dark:text-[#89BFE0]'
+                              : 'text-[#6E6050] dark:text-[#A99F92]';
+
+                      const statusLabel = isOffToday
+                        ? 'Off today'
+                        : isCarriedOver
+                          ? 'Carried over'
+                          : countdown.label;
 
                       const handleEditClick = () => {
                         if (linkedGoal) {
@@ -435,7 +506,7 @@ export function ShelvesView({
                           key={task.id}
                           data-testid={`task-card-${task.id}`}
                           className={`book-card relative rounded-r-xl rounded-l-[5px] pl-3.5 pr-3 py-3 flex flex-col justify-between gap-2.5 min-h-[126px] ${
-                            task.completed ? 'opacity-72' : 'opacity-100'
+                            task.completed || isOffToday ? 'opacity-72' : 'opacity-100'
                           }`}
                         >
                           {/* Colored Book Spine */}
@@ -453,7 +524,7 @@ export function ShelvesView({
                               aria-label={`${task.completed ? 'Mark incomplete' : 'Complete'} ${task.title}`}
                               aria-pressed={task.completed}
                               onClick={() => onToggleComplete(task.id)}
-                              className="w-9 h-9 -m-1.5 inline-flex items-center justify-center shrink-0 cursor-pointer rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4A2E] dark:focus-visible:ring-[#D9B568]"
+                              className="w-11 h-11 -m-2 inline-flex items-center justify-center shrink-0 cursor-pointer rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4A2E] dark:focus-visible:ring-[#D9B568]"
                             >
                               <span
                                 className={`w-[22px] h-[22px] rounded-full border-[1.75px] inline-flex items-center justify-center transition-colors ${
@@ -526,24 +597,28 @@ export function ShelvesView({
                                 <span
                                   className={`font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1 ${statusColor}`}
                                 >
-                                  {countdown.label}
+                                  {statusLabel}
                                 </span>
                               )}
                             </div>
 
-                            {(durationLabel || recurrenceText || (streak > 0 && !task.completed)) && (
-                              <div className="flex items-center justify-between gap-2 text-[10.5px] text-[#6E6050] dark:text-[#9A8F82]">
-                                <span className="truncate">
-                                  {[durationLabel, recurrenceText].filter(Boolean).join(' · ')}
+                            <div className="flex items-center justify-between gap-2 text-[10.5px] text-[#6E6050] dark:text-[#9A8F82]">
+                              <span className="truncate">
+                                {[
+                                  linkedGoal || task.priority === 'core' ? 'Primary' : 'Secondary',
+                                  durationLabel,
+                                  recurrenceText,
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </span>
+                              {streak > 0 && !task.completed && (
+                                <span className="inline-flex items-center gap-0.5 text-[#A63A2B] dark:text-[#F2A391] font-mono font-semibold whitespace-nowrap shrink-0">
+                                  <Flame className="w-3 h-3" aria-hidden="true" />
+                                  {streak}d
                                 </span>
-                                {streak > 0 && !task.completed && (
-                                  <span className="inline-flex items-center gap-0.5 text-[#A63A2B] dark:text-[#F2A391] font-mono font-semibold whitespace-nowrap shrink-0">
-                                    <Flame className="w-3 h-3" aria-hidden="true" />
-                                    {streak}d
-                                  </span>
-                                )}
-                              </div>
-                            )}
+                              )}
+                            </div>
                           </div>
                         </article>
                       );

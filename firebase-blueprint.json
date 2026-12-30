@@ -1,0 +1,400 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Public non-PII explorer profile card on Task Library. System-only XP, rank, and role fields cannot be mutated by clients.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "libraryId": {
+          "type": "string",
+          "maxLength": 24,
+          "pattern": "^LIB-[A-Z0-9]{4}-[A-Z0-9]{2}$",
+          "description": "Permanent Task Library handle."
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 28,
+          "description": "Public unique display name."
+        },
+        "bio": {
+          "type": "string",
+          "maxLength": 180,
+          "description": "Short public profile bio."
+        },
+        "mainGoal": {
+          "type": "string",
+          "maxLength": 140,
+          "description": "Public focus ambition."
+        },
+        "avatarAccent": {
+          "type": "string",
+          "enum": ["slate", "walnut", "emerald", "brass", "coral"]
+        },
+        "saturnAvatar": {
+          "type": "string",
+          "enum": ["classic", "astro", "scholar", "cozy"]
+        },
+        "seasonXp": {
+          "type": "integer",
+          "description": "System-managed current season XP derived from xp_events."
+        },
+        "legacyXp": {
+          "type": "integer",
+          "description": "System-managed all-time Legacy XP derived from xp_events."
+        },
+        "batchId": {
+          "type": "string",
+          "enum": ["learner", "batch_1", "batch_2", "batch_3", "batch_4", "batch_5", "batch_6", "batch_7"]
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "libraryId", "displayName", "avatarAccent", "saturnAvatar", "isPublic", "createdAt", "updatedAt"]
+    },
+    "UserPrivate": {
+      "title": "User Private Settings",
+      "description": "Strictly owner-only private account data and preferences isolated from public reads.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "dailyFocusTargetMinutes": {
+          "type": "integer"
+        },
+        "hidePostsFromRivals": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "createdAt", "updatedAt"]
+    },
+    "XpEvent": {
+      "title": "XP Ledger Event",
+      "description": "Immutable append-only XP event record. Written strictly by the trusted server backend.",
+      "type": "object",
+      "properties": {
+        "eventId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["task_completed", "goal_completed", "focus_minutes", "streak_day", "legacy_migration", "admin_adjustment"]
+        },
+        "xpDelta": {
+          "type": "integer"
+        },
+        "dayIso": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "seasonNumber": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["eventId", "userId", "kind", "xpDelta", "dayIso", "seasonNumber", "createdAt"]
+    },
+    "SeasonRecord": {
+      "title": "Season Record",
+      "description": "Public season boundary metadata managed strictly by the server.",
+      "type": "object",
+      "properties": {
+        "seasonId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "number": {
+          "type": "integer"
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "endedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["seasonId", "number", "label", "isPublic", "startedAt"]
+    },
+    "LeaderboardSnapshot": {
+      "title": "Leaderboard Snapshot",
+      "description": "Server-computed public season standing per member. Client writes forbidden.",
+      "type": "object",
+      "properties": {
+        "memberId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "libraryId": {
+          "type": "string",
+          "maxLength": 24,
+          "pattern": "^LIB-[A-Z0-9]{4}-[A-Z0-9]{2}$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 28
+        },
+        "seasonNumber": {
+          "type": "integer"
+        },
+        "seasonXp": {
+          "type": "integer"
+        },
+        "legacyXp": {
+          "type": "integer"
+        },
+        "rank": {
+          "type": "integer"
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["memberId", "libraryId", "displayName", "seasonNumber", "seasonXp", "legacyXp", "isPublic", "updatedAt"]
+    },
+    "Universe": {
+      "title": "Universe",
+      "description": "A Task Library community (Open or Sealed). Created and moderated by its Keeper.",
+      "type": "object",
+      "properties": {
+        "universeId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 48
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["open", "sealed"]
+        },
+        "keeperId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["universeId", "name", "description", "visibility", "keeperId", "createdAt", "updatedAt"]
+    },
+    "UniverseMember": {
+      "title": "Universe Member",
+      "description": "Membership record inside a Universe subcollection.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "universeId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["keeper", "voyager"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "pending"]
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "universeId", "role", "status", "joinedAt", "updatedAt"]
+    },
+    "BlockRecord": {
+      "title": "Block Record",
+      "description": "Private user block entry scoped strictly to its owner.",
+      "type": "object",
+      "properties": {
+        "blockerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "blockedId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["blockerId", "blockedId", "createdAt"]
+    },
+    "ModerationReport": {
+      "title": "Moderation Report",
+      "description": "Abuse or safety report submitted by a verified user and visible strictly to admins.",
+      "type": "object",
+      "properties": {
+        "reporterId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reason": {
+          "type": "string",
+          "enum": ["spam", "harassment", "impersonation", "other"]
+        },
+        "details": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "resolved"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["reporterId", "targetId", "reason", "details", "status", "createdAt"]
+    },
+    "AdminRecord": {
+      "title": "Admin Record",
+      "description": "Server-provisioned admin marker document checked by security rules.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Public non-PII user profiles."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Owner-only PII and private account preferences."
+    },
+    "/xp_events/{eventId}": {
+      "schema": { "$ref": "#/entities/XpEvent" },
+      "description": "System-only append-only XP event ledger."
+    },
+    "/seasons/{seasonId}": {
+      "schema": { "$ref": "#/entities/SeasonRecord" },
+      "description": "Public season boundary records managed by server."
+    },
+    "/leaderboard_snapshots/{memberId}": {
+      "schema": { "$ref": "#/entities/LeaderboardSnapshot" },
+      "description": "System-managed public leaderboard standings."
+    },
+    "/universes/{universeId}": {
+      "schema": { "$ref": "#/entities/Universe" },
+      "description": "Task Library communities (Open or Sealed)."
+    },
+    "/universes/{universeId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/UniverseMember" },
+      "description": "Membership records inside a Universe."
+    },
+    "/blocks/{blockId}": {
+      "schema": { "$ref": "#/entities/BlockRecord" },
+      "description": "Private user block list entries."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ModerationReport" },
+      "description": "Moderation reports readable strictly by admins."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Server-managed admin registry checked by rules."
+    }
+  }
+}

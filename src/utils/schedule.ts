@@ -28,6 +28,7 @@ import type {
 } from '../types/assistant';
 import { sanitizeWorkSchedule } from './workSchedule';
 import { sanitizeBestFocusTime, sanitizeSaturnMemory } from './saturnMemory';
+import { SOUNDSCAPE_CATEGORIES, SOUNDSCAPE_TRACK_LIST } from './soundscapes';
 
 export const MAX_HISTORY_DAYS = 90;
 export const LEGACY_DEFAULT_DATE_ISO = '2026-12-17';
@@ -137,88 +138,9 @@ export const VOICE_PRESETS: Array<{
   { id: 'velvet', label: 'Velvet', subtitle: 'Soft mentor' },
 ];
 
-export const MUSIC_CATEGORIES: MusicCategory[] = [
-  'All',
-  'Ambient',
-  'Piano',
-  'Acoustic',
-  'Chill',
-];
+export const MUSIC_CATEGORIES: MusicCategory[] = SOUNDSCAPE_CATEGORIES;
 
-export const ROYALTY_FREE_LIBRARY: RoyaltyFreeTrack[] = [
-  {
-    id: 'gymnopedie-1',
-    title: 'Gymnopedie No. 1',
-    artist: 'Kevin MacLeod (Satie)',
-    moodTag: 'Gentle Solo Piano',
-    category: 'Piano',
-    license: 'CC BY 4.0 · Incompetech',
-    streamUrl: '/api/music/stream/gymnopedie-1',
-  },
-  {
-    id: 'ambiment',
-    title: 'Ambiment',
-    artist: 'Kevin MacLeod',
-    moodTag: 'Warm Ambient Synth',
-    category: 'Ambient',
-    license: 'CC BY 4.0 · Incompetech',
-    streamUrl: '/api/music/stream/ambiment',
-  },
-  {
-    id: 'relaxing-piano',
-    title: 'Relaxing Piano Music',
-    artist: 'Kevin MacLeod',
-    moodTag: 'Calm Study Keys',
-    category: 'Piano',
-    license: 'CC BY 4.0 · Incompetech',
-    streamUrl: '/api/music/stream/relaxing-piano',
-  },
-  {
-    id: 'deep-relaxation',
-    title: 'Deep Relaxation',
-    artist: 'Kevin MacLeod',
-    moodTag: 'Harp & Electric Piano',
-    category: 'Ambient',
-    license: 'CC BY 4.0 · Incompetech',
-    streamUrl: '/api/music/stream/deep-relaxation',
-  },
-  {
-    id: 'ethereal-relaxation',
-    title: 'Ethereal Relaxation',
-    artist: 'Kevin MacLeod',
-    moodTag: 'Strings & Tongue Drum',
-    category: 'Ambient',
-    license: 'CC BY 4.0 · Incompetech',
-    streamUrl: '/api/music/stream/ethereal-relaxation',
-  },
-  {
-    id: 'porch-swing',
-    title: 'Porch Swing Days',
-    artist: 'Kevin MacLeod',
-    moodTag: 'Slower Acoustic Strums',
-    category: 'Acoustic',
-    license: 'CC BY 4.0 · Incompetech',
-    streamUrl: '/api/music/stream/porch-swing',
-  },
-  {
-    id: 'fluidscape',
-    title: 'Fluidscape',
-    artist: 'Kevin MacLeod',
-    moodTag: 'Mellow Lo-Fi Flow',
-    category: 'Chill',
-    license: 'CC BY 4.0 · Incompetech',
-    streamUrl: '/api/music/stream/fluidscape',
-  },
-  {
-    id: 'clean-soul',
-    title: 'Clean Soul',
-    artist: 'Kevin MacLeod',
-    moodTag: 'Soft Chill Groove',
-    category: 'Chill',
-    license: 'CC BY 4.0 · Incompetech',
-    streamUrl: '/api/music/stream/clean-soul',
-  },
-];
+export const ROYALTY_FREE_LIBRARY: RoyaltyFreeTrack[] = SOUNDSCAPE_TRACK_LIST;
 
 export const SHELF_ACCENT_OPTIONS: Array<{
   value: ShelfAccent;
@@ -271,74 +193,9 @@ export function getAccentMeta(accent: ShelfAccent) {
   );
 }
 
-export const DEFAULT_SHELVES: TaskShelf[] = [
-  {
-    id: 'town',
-    name: 'Town Works',
-    timeWindow: '11:00 AM – 3:00 PM',
-    accent: 'amber',
-    collapsed: false,
-  },
-  {
-    id: 'personal',
-    name: 'Personal Works',
-    timeWindow: 'Evening',
-    accent: 'emerald',
-    collapsed: true,
-  },
-];
+export const DEFAULT_SHELVES: TaskShelf[] = [];
 
-export const DEFAULT_TASKS: TaskItem[] = [
-  {
-    id: 'town-1',
-    time: '11:00',
-    title: "Update brother's Aadhaar biometric",
-    shelfId: 'town',
-    completed: false,
-  },
-  {
-    id: 'town-2',
-    time: '12:30',
-    title: 'Get Aadhaar photocopies',
-    shelfId: 'town',
-    completed: false,
-  },
-  {
-    id: 'town-3',
-    time: '13:15',
-    title: 'E.V. charger repairing',
-    shelfId: 'town',
-    completed: false,
-  },
-  {
-    id: 'town-4',
-    time: '14:15',
-    title: 'Buy peas and vegetables',
-    shelfId: 'town',
-    completed: false,
-  },
-  {
-    id: 'personal-1',
-    time: '16:00',
-    title: 'Physics fair work',
-    shelfId: 'personal',
-    completed: false,
-  },
-  {
-    id: 'personal-2',
-    time: '18:00',
-    title: 'A.I. Engineering 1st lecture',
-    shelfId: 'personal',
-    completed: false,
-  },
-  {
-    id: 'personal-3',
-    time: '20:00',
-    title: 'Hand sketching practice',
-    shelfId: 'personal',
-    completed: false,
-  },
-];
+export const DEFAULT_TASKS: TaskItem[] = [];
 
 export const DEFAULT_PREFERENCES: AssistantPreferences = {
   soundEnabled: true,
@@ -415,7 +272,7 @@ export function getAdjacentMusicTrackId(
 }
 
 export function isValidFocusMinutes(value: unknown): value is FocusDurationMinutes {
-  return value === 15 || value === 25 || value === 45;
+  return typeof value === 'number' && Number.isInteger(value) && value >= 5 && value <= 180;
 }
 
 export function formatTime12h(time24: string): string {
@@ -559,14 +416,23 @@ export function getNextPendingTask(
   nowMs?: number,
   activeDateIso?: string,
 ): TaskItem | null {
-  const pending = sortTasksByTime(tasks.filter((task) => !task.completed));
+  const iso =
+    activeDateIso ??
+    (typeof nowMs === 'number' && Number.isFinite(nowMs)
+      ? getLocalDateIso(new Date(nowMs))
+      : undefined);
+  const pending = sortTasksByTime(
+    tasks.filter(
+      (task) => !task.completed && (!iso || isTaskDueOnActiveDay(task, iso)),
+    ),
+  );
   if (pending.length === 0) return null;
   if (typeof nowMs !== 'number' || !Number.isFinite(nowMs)) {
     return pending[0];
   }
-  const iso = activeDateIso ?? getLocalDateIso(new Date(nowMs));
+  const refIso = iso ?? getLocalDateIso(new Date(nowMs));
   const upcoming = pending.find((task) => {
-    const startMs = getTaskTargetTimestamp(task.time, iso);
+    const startMs = getTaskTargetTimestamp(task.time, refIso);
     const durationMs = Math.max(5, task.estimatedMinutes ?? 30) * 60_000;
     return startMs + durationMs > nowMs;
   });
@@ -695,7 +561,11 @@ export function findDueTaskAlerts(
   const alerts: DueTaskAlert[] = [];
 
   for (const task of tasks) {
-    if (task.completed || !isValidTime24(task.time)) {
+    if (
+      task.completed ||
+      !isValidTime24(task.time) ||
+      !isTaskDueOnActiveDay(task, activeDateIso)
+    ) {
       continue;
     }
     const [hourStr, minuteStr] = task.time.split(':');
@@ -829,7 +699,11 @@ export function buildDailyHistorySnapshot(
   const shelfMap = new Map<string, TaskShelf>();
   shelves.forEach((shelf) => shelfMap.set(shelf.id, shelf));
 
-  const sortedTasks = sortTasksByTime(tasks);
+  // Only include tasks scheduled/due on this date (plus any task completed on this date)
+  // so off-day recurring tasks (e.g. weekdays on Saturday) never penalize completion rate.
+  const sortedTasks = sortTasksByTime(
+    tasks.filter((t) => isTaskDueOnActiveDay(t, dateIso) || t.completed),
+  );
   const totalTasks = sortedTasks.length;
   const completedTasks = sortedTasks.filter((t) => t.completed).length;
   const pendingTasks = totalTasks - completedTasks;
@@ -889,7 +763,10 @@ export function rolloverToCurrentDate(
     };
   }
 
-  const shouldArchive = state.tasks.length > 0 || state.todayFocusMinutes > 0;
+  const hasArchivableTasks = state.tasks.some(
+    (t) => isTaskDueOnActiveDay(t, state.activeDateIso) || t.completed,
+  );
+  const shouldArchive = hasArchivableTasks || state.todayFocusMinutes > 0;
   let archivedRecord: DailyHistoryRecord | null = null;
   let nextHistory = [...state.history];
 
@@ -908,20 +785,44 @@ export function rolloverToCurrentDate(
       .slice(0, MAX_HISTORY_DAYS);
   }
 
-  const nextTasks = sortTasksByTime(
-    state.tasks.map((task) => {
-      const preservedDates = normalizeCompletedDates(task.completedDates);
-      if (task.completed && !preservedDates.includes(state.activeDateIso)) {
-        preservedDates.push(state.activeDateIso);
+  const rolledTasks: TaskItem[] = [];
+  for (const task of state.tasks) {
+    const preservedDates = normalizeCompletedDates(task.completedDates);
+    if (task.completed && !preservedDates.includes(state.activeDateIso)) {
+      preservedDates.push(state.activeDateIso);
+      preservedDates.sort();
+    }
+
+    const recurrence: TaskRecurrence = task.recurrence ?? 'daily';
+    const isSecondaryOneTime = recurrence === 'once' && !task.pinnedGoalId;
+
+    if (isSecondaryOneTime) {
+      // Completed one-time tasks are already archived in history; retire them
+      // instead of resetting them back to unchecked on the new day.
+      if (task.completed || preservedDates.length > 0) {
+        continue;
       }
-      const isDoneNextDay = preservedDates.includes(currentDateIso);
-      return {
+      // Keep unfinished one-time tasks carried over on their secondary shelf.
+      rolledTasks.push({
         ...task,
         completedDates: preservedDates,
-        completed: isDoneNextDay,
-      };
-    }),
-  );
+        completed: false,
+        scheduledDateIso: isValidDateIso(task.scheduledDateIso)
+          ? task.scheduledDateIso
+          : state.activeDateIso,
+      });
+      continue;
+    }
+
+    const isDoneNextDay = preservedDates.includes(currentDateIso);
+    rolledTasks.push({
+      ...task,
+      completedDates: preservedDates,
+      completed: isDoneNextDay,
+    });
+  }
+
+  const nextTasks = sortTasksByTime(rolledTasks);
 
   return {
     state: {
@@ -957,8 +858,11 @@ export function computeAggregateStats(
   todayFocusMinutes: number,
   history: DailyHistoryRecord[],
 ): AggregateProductivityStats {
-  const todayCompleted = tasks.filter((t) => t.completed).length;
-  const todayTotal = tasks.length;
+  const todayActiveTasks = tasks.filter(
+    (t) => isTaskDueOnActiveDay(t, activeDateIso) || t.completed,
+  );
+  const todayCompleted = todayActiveTasks.filter((t) => t.completed).length;
+  const todayTotal = todayActiveTasks.length;
   const todayScoreMeta = computeProductivityScore(
     todayCompleted,
     todayTotal,
@@ -1146,6 +1050,40 @@ export function isTaskScheduledOnDate(
     ? task.scheduledDateIso
     : activeDateIso;
   return isoDate === oneOffDate;
+}
+
+/**
+ * Whether a task counts as active/due on `activeDateIso`.
+ * - Recurring tasks follow their recurrence schedule strictly.
+ * - Unfinished one-time tasks from today or an earlier date stay due (carried over).
+ */
+export function isTaskDueOnActiveDay(
+  task: TaskItem,
+  activeDateIso: string,
+): boolean {
+  const recurrence: TaskRecurrence = task.recurrence ?? 'daily';
+  if (recurrence === 'once') {
+    const oneOffDate = isValidDateIso(task.scheduledDateIso)
+      ? task.scheduledDateIso
+      : activeDateIso;
+    return oneOffDate <= activeDateIso;
+  }
+  return isTaskScheduledOnDate(task, activeDateIso, activeDateIso);
+}
+
+/**
+ * True when an unfinished one-time task was carried forward from an earlier date.
+ */
+export function isTaskCarriedOver(
+  task: TaskItem,
+  activeDateIso: string,
+): boolean {
+  return (
+    (task.recurrence ?? 'daily') === 'once' &&
+    !task.completed &&
+    isValidDateIso(task.scheduledDateIso) &&
+    task.scheduledDateIso < activeDateIso
+  );
 }
 
 /**
@@ -1494,8 +1432,8 @@ export function loadPersistedState(
   const defaultState: PersistedAssistantState = {
     activeDateIso: currentDateIso,
     todayFocusMinutes: 0,
-    shelves: DEFAULT_SHELVES,
-    tasks: DEFAULT_TASKS,
+    shelves: [],
+    tasks: [],
     history: [],
     customTemplates: [],
     preferences: DEFAULT_PREFERENCES,
@@ -1551,16 +1489,7 @@ export function loadPersistedState(
           isSystemPinned: Boolean((item as TaskShelf).isSystemPinned),
         }));
     } else {
-      const legacyCollapsed = parsed.preferences?.collapsedGroups;
-      validShelves = DEFAULT_SHELVES.map((shelf) => ({
-        ...shelf,
-        collapsed:
-          shelf.id === 'town' && typeof legacyCollapsed?.town === 'boolean'
-            ? legacyCollapsed.town
-            : shelf.id === 'personal' && typeof legacyCollapsed?.personal === 'boolean'
-              ? legacyCollapsed.personal
-              : false,
-      }));
+      validShelves = [];
     }
 
     const shelfIds = new Set(validShelves.map((s) => s.id));
@@ -1647,7 +1576,7 @@ export function loadPersistedState(
         })
         .filter((item): item is TaskItem => item !== null);
     } else {
-      validTasks = DEFAULT_TASKS.filter((task) => shelfIds.has(task.shelfId));
+      validTasks = [];
     }
 
     const prefs = parsed.preferences as
@@ -1975,7 +1904,7 @@ export function parseBackupJson(
     return { ok: false, error: 'Could not read that file — please choose a valid JSON backup.' };
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { ok: false, error: 'That file does not look like a backup from The Library.' };
+    return { ok: false, error: 'That file does not look like a backup from Task Library.' };
   }
   const rec = parsed as Record<string, unknown>;
   if (!Array.isArray(rec.shelves) && !Array.isArray(rec.tasks)) {

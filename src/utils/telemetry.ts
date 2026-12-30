@@ -39,7 +39,6 @@ export interface BetaSnapshotPayload {
     focusPeak: string;
     saturnStyle: string;
     saturnAvatar: string;
-    ambientSound: string;
     batchTitle: string;
     xp: number;
     activeStreak: number;
@@ -135,7 +134,6 @@ export function buildTesterSnapshotPayload(state: PersistedAssistantState): Beta
         '',
       saturnStyle: state.preferences.saturnStyle ?? 'buddy',
       saturnAvatar: state.preferences.saturnAvatar ?? 'classic',
-      ambientSound: state.preferences.ambientSound ?? 'off',
       batchTitle: score.batch.title,
       xp: score.totalXp,
       activeStreak: metrics.activeStreak,

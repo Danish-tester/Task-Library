@@ -1,6 +1,6 @@
 {
-  "name": "The Library",
-  "description": "A calm personal planner with wooden shelves, focus timer, working-day timetable, Classic Light and Dark Oak modes, and Saturn your gentle AI companion.",
+  "name": "Task Library",
+  "description": "Task Library — a calm personal planner with wooden shelves, focus timer, working-day timetable, Classic Light and Dark Oak modes, and Saturn your gentle AI companion.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

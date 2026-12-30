@@ -67,7 +67,6 @@ export interface TesterSnapshot {
     focusPeak: string;
     saturnStyle: string;
     saturnAvatar?: string;
-    ambientSound?: string;
     batchTitle?: string;
     xp?: number;
     activeStreak?: number;
@@ -98,7 +97,6 @@ export interface SaturnAnalyticsSummary {
   avgChatDepth: number;
   styleSplit: { buddy: number; mentor: number };
   avatarDistribution: Record<string, number>;
-  ambientSoundCounts: Record<string, number>;
   recentMessages: Array<{
     testerKey: string;
     userName: string;
@@ -285,7 +283,6 @@ export function sanitizeSnapshotInput(
       focusPeak: cleanStr(p.focusPeak, 20),
       saturnStyle: p.saturnStyle === 'mentor' ? 'mentor' : 'buddy',
       saturnAvatar: cleanStr(p.saturnAvatar, 20) || 'classic',
-      ambientSound: cleanStr(p.ambientSound, 24) || 'off',
       batchTitle: cleanStr(p.batchTitle, 24) || 'Learner',
       xp: cleanNum(p.xp, 0, 250_000, 0),
       activeStreak: cleanNum(p.activeStreak, 0, 3650, 0),
@@ -579,7 +576,6 @@ export class TelemetryStore {
     let messagesToday = 0;
     const styleSplit = { buddy: 0, mentor: 0 };
     const avatarDistribution: Record<string, number> = {};
-    const ambientSoundCounts: Record<string, number> = {};
     const recentMessages: SaturnAnalyticsSummary['recentMessages'] = [];
 
     for (const snap of snapshots) {
@@ -588,9 +584,6 @@ export class TelemetryStore {
 
       const avatarKey = snap.profile.saturnAvatar || 'classic';
       avatarDistribution[avatarKey] = (avatarDistribution[avatarKey] ?? 0) + 1;
-
-      const ambientKey = snap.profile.ambientSound || 'off';
-      ambientSoundCounts[ambientKey] = (ambientSoundCounts[ambientKey] ?? 0) + 1;
 
       if (snap.saturnChats.length > 0) totalConversations += 1;
       for (const msg of snap.saturnChats) {
@@ -621,7 +614,6 @@ export class TelemetryStore {
       avgChatDepth,
       styleSplit,
       avatarDistribution,
-      ambientSoundCounts,
       recentMessages: recentMessages.slice(0, 120),
     };
   }

@@ -3,18 +3,26 @@ export type ShelfAccent = 'amber' | 'emerald' | 'indigo' | 'rose' | 'teal' | 'sl
 export type VoicePreset = 'kore' | 'zephyr' | 'velvet';
 
 export type MusicTrackId =
+  | 'gymnopedie-1'
   | 'ambiment'
+  | 'deliberate-thought'
+  | 'floating-cities'
+  | 'midnight-tale'
   | 'relaxing-piano'
+  | 'meditation-impromptu-01'
+  | 'morning-stroll'
+  | 'with-the-sea'
+  | 'almost-bliss'
+  | 'porch-swing'
+  | 'fluidscape'
+  | 'clean-soul'
   | 'deep-relaxation'
   | 'ethereal-relaxation'
-  | 'gymnopedie-1'
-  | 'fluidscape'
-  | 'porch-swing'
-  | 'clean-soul';
+  | 'meditation-impromptu-02';
 
-export type MusicCategory = 'All' | 'Ambient' | 'Piano' | 'Acoustic' | 'Chill';
+export type MusicCategory = 'All' | 'Deep Work' | 'Calm' | 'Nature' | 'Lo-fi' | 'Sleep';
 
-export type FocusDurationMinutes = 15 | 25 | 45;
+export type FocusDurationMinutes = number;
 
 export type TaskRecurrence = 'once' | 'daily' | 'weekly' | 'weekdays' | 'custom';
 
@@ -197,6 +205,7 @@ export interface AssistantPreferences {
   saturnAvatar?: SaturnAvatarVariant;
   ambientSound?: AmbientSoundId;
   ambientVolume?: number;
+  quietModeDuringFocus?: boolean;
   morningNoteEnabled?: boolean;
   eveningNoteEnabled?: boolean;
   lastMorningNoteDateIso?: string;
@@ -207,9 +216,9 @@ export interface AssistantPreferences {
 
 export type PlannerWindowTab = 'shelves' | 'planner';
 
-export type AppTab = 'shelves' | 'timetable' | 'ranks' | 'focus' | 'assistant' | 'profile';
+export type AppTab = 'shelves' | 'timetable' | 'focus' | 'universes' | 'assistant' | 'profile';
 
-export type ProfileSubTab = 'stats' | 'identity' | 'preferences';
+export type ProfileSubTab = 'stats' | 'moments' | 'identity' | 'preferences';
 
 export interface RoutineTemplateTask {
   offsetMinutes: number;

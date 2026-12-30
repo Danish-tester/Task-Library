@@ -19,6 +19,10 @@ import type {
   UserProfile,
 } from '../types/assistant';
 import {
+  analyzeRankQuestion,
+  type RankSnapshotForSaturn,
+} from './rankAnalyst';
+import {
   computeAggregateStats,
   createShelf,
   createTask,
@@ -114,45 +118,8 @@ export function createPinnedGoal(params: {
   };
 }
 
-export function buildDefaultPinnedGoals(activeDateIso: string): PinnedGoal[] {
-  return [
-    {
-      id: 'pin-physics-fair',
-      title: 'Physics fair work',
-      time: '16:00',
-      durationMinutes: 60,
-      goalTag: 'Project',
-      recurrence: 'daily',
-      phase: 'days_1_30',
-      pinned: true,
-      completedDates: [],
-      createdDateIso: activeDateIso,
-    },
-    {
-      id: 'pin-ai-eng',
-      title: 'A.I. Engineering lecture',
-      time: '18:00',
-      durationMinutes: 60,
-      goalTag: 'Core Skill',
-      recurrence: 'daily',
-      phase: 'days_1_30',
-      pinned: true,
-      completedDates: [],
-      createdDateIso: activeDateIso,
-    },
-    {
-      id: 'pin-sketching',
-      title: 'Hand sketching practice',
-      time: '20:00',
-      durationMinutes: 30,
-      goalTag: 'Craft',
-      recurrence: 'daily',
-      phase: 'days_1_30',
-      pinned: true,
-      completedDates: [],
-      createdDateIso: activeDateIso,
-    },
-  ];
+export function buildDefaultPinnedGoals(_activeDateIso: string): PinnedGoal[] {
+  return [];
 }
 
 export function parseValidPinnedGoals(
@@ -557,6 +524,24 @@ export function syncPinnedRoutineShelf(
   pinnedGoals: PinnedGoal[],
   activeDateIso: string,
 ): { shelves: TaskShelf[]; tasks: TaskItem[] } {
+  const secondaryShelves = shelves.filter(
+    (s) => s.id !== PINNED_ROUTINE_SHELF_ID && !s.isSystemPinned,
+  );
+
+  const secondaryTasks = tasks.filter(
+    (t) =>
+      t.shelfId !== PINNED_ROUTINE_SHELF_ID &&
+      !t.pinnedGoalId &&
+      !t.id.startsWith(PINNED_TASK_PREFIX),
+  );
+
+  if (pinnedGoals.length === 0) {
+    return {
+      shelves: secondaryShelves,
+      tasks: sortTasksByTime(secondaryTasks),
+    };
+  }
+
   const existingPinnedShelf = shelves.find(
     (s) => s.id === PINNED_ROUTINE_SHELF_ID || s.isSystemPinned,
   );
@@ -569,17 +554,6 @@ export function syncPinnedRoutineShelf(
         isSystemPinned: true,
       }
     : createPinnedRoutineShelf();
-
-  const secondaryShelves = shelves.filter(
-    (s) => s.id !== PINNED_ROUTINE_SHELF_ID && !s.isSystemPinned,
-  );
-
-  const secondaryTasks = tasks.filter(
-    (t) =>
-      t.shelfId !== PINNED_ROUTINE_SHELF_ID &&
-      !t.pinnedGoalId &&
-      !t.id.startsWith(PINNED_TASK_PREFIX),
-  );
 
   const projectedTasks: TaskItem[] = sortPinnedGoals(pinnedGoals)
     .filter((g) => isGoalScheduledOnDate(g, activeDateIso, activeDateIso))
@@ -648,45 +622,7 @@ export function migrateInitialPinnedGoals(
     const migratedIds = new Set(coreCandidates.map((t) => t.id));
     remainingTasks = tasks.filter((t) => !migratedIds.has(t.id));
   } else {
-    // Promote matching starter tasks if untouched defaults exist so there are no duplicates
-    const defaults = buildDefaultPinnedGoals(activeDateIso);
-    const defaultTitles = new Set(defaults.map((d) => d.title.toLowerCase()));
-    const matchByTitle = new Map<string, TaskItem>();
-    for (const t of tasks) {
-      const key = t.title.toLowerCase();
-      if (
-        defaultTitles.has(key) ||
-        (key === 'a.i. engineering 1st lecture' && defaultTitles.has('a.i. engineering lecture'))
-      ) {
-        matchByTitle.set(key, t);
-      }
-    }
-
-    if (matchByTitle.size > 0) {
-      pinnedGoals = defaults.map((d) => {
-        const match =
-          matchByTitle.get(d.title.toLowerCase()) ??
-          (d.id === 'pin-ai-eng'
-            ? matchByTitle.get('a.i. engineering 1st lecture')
-            : undefined);
-        if (!match) return d;
-        const dates = normalizeCompletedDates(
-          match.completed && !(match.completedDates ?? []).includes(activeDateIso)
-            ? [...(match.completedDates ?? []), activeDateIso]
-            : match.completedDates,
-        );
-        return {
-          ...d,
-          title: match.title,
-          time: match.time,
-          completedDates: dates,
-        };
-      });
-      const matchedIds = new Set(Array.from(matchByTitle.values()).map((t) => t.id));
-      remainingTasks = tasks.filter((t) => !matchedIds.has(t.id));
-    } else {
-      pinnedGoals = defaults;
-    }
+    pinnedGoals = [];
   }
 
   const synced = syncPinnedRoutineShelf(shelves, remainingTasks, pinnedGoals, activeDateIso);
@@ -802,6 +738,7 @@ export interface CompanionContextSnapshot {
     formattedSummary: string;
   } | null;
   latestFrictionNote: string | null;
+  rankSnapshot?: RankSnapshotForSaturn | null;
 }
 
 export function buildCompanionContext(params: {
@@ -819,6 +756,7 @@ export function buildCompanionContext(params: {
   weeklyReviewNotes?: Record<string, string>;
   userProfile?: Partial<UserProfile> | null;
   saturnStyle?: SaturnStyle;
+  rankSnapshot?: RankSnapshotForSaturn | null;
 }): CompanionContextSnapshot {
   const {
     pinnedGoals,
@@ -835,6 +773,7 @@ export function buildCompanionContext(params: {
     weeklyReviewNotes,
     userProfile,
     saturnStyle = 'buddy',
+    rankSnapshot = null,
   } = params;
   const nowMin = now.getHours() * 60 + now.getMinutes();
   const currentTime24 = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
@@ -1076,6 +1015,7 @@ export function buildCompanionContext(params: {
         ? { enabled: false, notes: [] }
         : userProfile?.saturnMemory ?? null,
     latestFrictionNote: latestNoteEntry ? latestNoteEntry.slice(0, 220) : null,
+    rankSnapshot,
   };
 }
 
@@ -1187,30 +1127,44 @@ export function buildLocalCompanionReply(
     /\b(are you (an? )?(ai|real|human|bot|pet)|what are you|who are you)\b/i.test(lower)
   ) {
     return isMentor
-      ? `I'm Saturn, an AI companion and gentle mentor living inside The Library. I read your real shelves, timetable, and schedule to help you stay focused.`
-      : `I'm Saturn, a tiny AI companion orbiting around The Library. I'm not human or a real pet, just a friendly AI helper here to keep your day light and organized.`;
+      ? `I'm Saturn, an AI companion and gentle mentor living inside Task Library. I read your real shelves, timetable, and schedule to help you stay focused.`
+      : `I'm Saturn, a tiny AI companion orbiting around Task Library. I'm not human or a real pet, just a friendly AI helper here to keep your day light and organized.`;
   }
 
-  // Rewired feature guidance: Ranks, Batches I-VII, Dynamic XP, Seasons & Winning Moments
+  // Rewired feature guidance: Ranks, Constellation Ranks, 160 XP/day ledger, Legacy Level, Orbit Race & Flight Plan
   if (
-    /\b(rank|ranks|leaderboard|batch|batches|noble|conqueror|sovereign|vanguard|archivist|scholar|explorer|xp|crown|season|winning moment)\b/i.test(
+    /\b(rank|ranks|leaderboard|batch|batches|noble|conqueror|sovereign|vanguard|archivist|scholar|explorer|xp|crown|season|winning moment|orbit race|orbiter|rival|flight plan|legacy|daily cap)\b/i.test(
+      lower,
+    )
+  ) {
+    if (ctx.rankSnapshot) {
+      return analyzeRankQuestion(userMessage, ctx.rankSnapshot, ctx.saturnStyle ?? 'buddy');
+    }
+    return isMentor
+      ? `${nameLead}open Universes → Ranks for Constellation Ranks (Batches VII–I with a 160 XP/day ledger cap and permanent Legacy Level) or Universes → Orbiter for the weekly Orbit Race and clash-checked Flight Plans.`
+      : `Check out Universes → Ranks for Constellation Ranks (Batches VII–I, 160 XP/day cap, and Legacy Level that never resets), or Universes → Orbiter for the weekly Orbit Race and Flight Plans!`;
+  }
+
+  // Rewired feature guidance: Universes, Transmissions, Flares, Stardust Notes (48h expiry)
+  if (
+    /\b(universe|universes|transmission|transmissions|flare|flares|stardust|voyager|keeper|orbit shield|sealed)\b/i.test(
       lower,
     )
   ) {
     return isMentor
-      ? `${nameLead}open the Ranks tab to view the cosmic leaderboard. Batches I (Noble) through VII (Explorer) scale dynamically with the community so top ranks stay earned, the #1 leader wears the Crown, and you can attach a Winning Moment photo to your card.`
-      : `Head over to Ranks for the Saturn space leaderboard! Batches I (Noble) through VII (Explorer) automatically raise their XP bars as more readers join so top tiers stay rare — plus #1 gets the floating golden Crown and you can pin your Winning Moment photo.`;
+      ? `${nameLead}Universes are focused study communities (up to 50 Voyagers, Open or Sealed). Transmissions, Flares, and Stardust Notes expire automatically after 48 hours on the server, and Orbit Shield lives inside Observatory.`
+      : `Universes are cozy study communities (up to 50 Voyagers, Open or Sealed)! Transmissions, Flares, and Stardust Notes disappear automatically after 48 hours, and you can toggle Orbit Shield inside Observatory.`;
   }
 
-  // Rewired feature guidance: Account, Library ID, Password, Logout, Multi-user isolation
+  // Rewired feature guidance: Account, Library ID, Password, Logout, Observatory
   if (
-    /\b(library id|lib-|unique name|password|logout|log out|sign out|switch account|offline login|account|profile)\b/i.test(
+    /\b(library id|lib-|unique name|password|logout|log out|sign out|switch account|offline login|account|profile|observatory|moment|moments)\b/i.test(
       lower,
     )
   ) {
     return isMentor
-      ? `${nameLead}your permanent LIB-XXXX-XX ID, batch summary, Change Password form, and Log Out button all live at the top of Profile. Each account keeps its own isolated workspace on this device and works online or offline.`
-      : `You can copy your permanent LIB-XXXX-XX ID, change your password, or hit Log Out right inside Profile! Logging out keeps your shelves safely tucked in your own private workspace so others can sign in without overwriting your day.`;
+      ? `${nameLead}your permanent LIB-XXXX-XX ID, private Moment Pages, Orbit Shield toggle, Change Password form, Music Credits, and Log Out button all live inside Observatory (the header avatar). Each account stays isolated on this device.`
+      : `Tap your header avatar to open Observatory! Your permanent LIB-XXXX-XX ID, private Moment Pages, Orbit Shield toggle, password settings, Music Credits, and Log Out button are all right there.`;
   }
 
   // Rewired feature guidance: Focus Sanctuary & Ambience
@@ -1312,7 +1266,7 @@ export function buildLocalCompanionReply(
 
   return isMentor
     ? `${nameLead}${ctx.weeklyAdherencePct}% consistency this week with a ${ctx.activeStreak}-day streak. Tell me what you'd like to add, move, or check.${goalTail}`
-    : `${nameLead}you're at ${ctx.weeklyAdherencePct}% consistency this week with a ${ctx.activeStreak}-day streak. What should we tackle or tidy in The Library?${goalTail}`;
+    : `${nameLead}you're at ${ctx.weeklyAdherencePct}% consistency this week with a ${ctx.activeStreak}-day streak. What should we tackle or tidy in Task Library?${goalTail}`;
 }
 
 export function applyBlueprintWithPlacement(
@@ -1466,6 +1420,21 @@ function loadPersistedStateWithTimetable(
   const companionMessages = parseValidCompanionMessages(base.companionMessages);
 
   if (parsedGoals === null) {
+    if (base.shelves.length === 0 && base.tasks.length === 0) {
+      return {
+        ...base,
+        shelves: [],
+        tasks: [],
+        pinnedGoals: [],
+        companionMessages,
+        preferences: {
+          ...base.preferences,
+          timetableViewMode: isValidTimetableViewMode(base.preferences.timetableViewMode)
+            ? base.preferences.timetableViewMode
+            : 'weekly',
+        },
+      };
+    }
     const migrated = migrateInitialPinnedGoals(base.shelves, base.tasks, base.activeDateIso);
     return {
       ...base,

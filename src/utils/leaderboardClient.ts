@@ -1,8 +1,14 @@
 import type {
   ArchivedSeason,
   BatchId,
+  CompareSummary,
   DynamicBatchThresholds,
+  FairPlayFlagRecord,
+  FairPlayWarning,
+  GrowthSnapshot,
+  LegacyLevelInfo,
   PublicLeaderboardEntry,
+  SeasonCountdown,
   SeasonRecord,
 } from './leaderboard';
 import type { SaturnAvatarVariant } from '../types/assistant';
@@ -10,6 +16,7 @@ import type { SaturnAvatarVariant } from '../types/assistant';
 export interface LeaderboardStatsSummary {
   totalMembers: number;
   totalXp: number;
+  totalFairPlayFlags?: number;
   champion: {
     libraryId: string;
     name: string;
@@ -22,12 +29,74 @@ export interface LeaderboardStatsSummary {
   pastSeasons?: ArchivedSeason[];
 }
 
+export interface SocialProfileResponse {
+  ok: true;
+  member: PublicLeaderboardEntry;
+  following: PublicLeaderboardEntry[];
+  followersCount: number;
+  growthHistory: GrowthSnapshot[];
+  fairPlayFlags: FairPlayFlagRecord[];
+}
+
+export interface CompareResponse {
+  ok: true;
+  self: PublicLeaderboardEntry;
+  rival: PublicLeaderboardEntry;
+  comparison: CompareSummary;
+}
+
+export interface XpLedgerEventPayload {
+  eventId: string;
+  kind: 'task_completed' | 'goal_completed' | 'focus_minutes' | 'streak_day' | 'legacy_migration' | 'admin_adjustment';
+  xpDelta: number;
+  dayIso: string;
+  seasonNumber: number;
+  createdAt: string;
+}
+
+export interface XpSummaryPayload {
+  userId: string;
+  seasonNumber: number;
+  seasonXp: number;
+  legacyXp: number;
+  todayIso: string;
+  todayXp: number;
+  dailyCap: number;
+  remainingToday: number;
+  recentEvents: XpLedgerEventPayload[];
+}
+
+export interface XpFormulaMetadata {
+  taskCompletedXp: number;
+  goalCompletedXp: number;
+  focusMinutesPerXp: number;
+  focusMaxPerEventXp: number;
+  streakDayXp: number;
+  dailyCapXp: number;
+}
+
 export interface LeaderboardFetchResult {
   online: boolean;
   members: PublicLeaderboardEntry[];
   selfLibraryId: string | null;
   stats: LeaderboardStatsSummary | null;
+  seasonCountdown?: SeasonCountdown | null;
+  xpFormula?: XpFormulaMetadata | null;
+  selfXpSummary?: XpSummaryPayload | null;
   error?: string;
+}
+
+export interface RanksSummaryResponse {
+  ok: true;
+  season: SeasonRecord | null;
+  seasonCountdown: SeasonCountdown;
+  xpFormula: XpFormulaMetadata;
+  totalMembers: number;
+  dynamicThresholds: DynamicBatchThresholds | null;
+  pastSeasons: ArchivedSeason[];
+  selfLibraryId: string | null;
+  selfXpSummary: XpSummaryPayload | null;
+  selfLegacyLevel: LegacyLevelInfo | null;
 }
 
 export interface AuthAccountResult {
@@ -207,15 +276,51 @@ export async function fetchLeaderboard(): Promise<LeaderboardFetchResult> {
       members?: PublicLeaderboardEntry[];
       selfLibraryId?: string | null;
       stats?: LeaderboardStatsSummary | null;
+      seasonCountdown?: SeasonCountdown | null;
+      xpFormula?: XpFormulaMetadata | null;
+      selfXpSummary?: XpSummaryPayload | null;
     };
     return {
       online: true,
       members: Array.isArray(data.members) ? data.members : [],
       selfLibraryId: data.selfLibraryId ?? null,
       stats: data.stats ?? null,
+      seasonCountdown: data.seasonCountdown ?? null,
+      xpFormula: data.xpFormula ?? null,
+      selfXpSummary: data.selfXpSummary ?? null,
     };
   } catch {
     return { online: false, members: [], selfLibraryId: null, stats: null };
+  }
+}
+
+export async function fetchXpSummary(): Promise<XpSummaryPayload | null> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
+  try {
+    const res = await fetch('/api/xp/summary', {
+      cache: 'no-store',
+      credentials: 'same-origin',
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { ok?: boolean; summary?: XpSummaryPayload };
+    return data?.ok && data.summary ? data.summary : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchRanksSummary(): Promise<RanksSummaryResponse | null> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
+  try {
+    const res = await fetch('/api/ranks/summary', {
+      cache: 'no-store',
+      credentials: 'same-origin',
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as RanksSummaryResponse;
+    return data?.ok ? data : null;
+  } catch {
+    return null;
   }
 }
 
@@ -299,7 +404,10 @@ export async function updateLeaderboardProfile(payload: {
   activeStreak?: number;
   winningMomentCaption?: string;
   winningMomentImage?: string | null;
-}): Promise<{ ok: true; member: PublicLeaderboardEntry; stats: LeaderboardStatsSummary } | { ok: false; status?: number; code?: string; error: string; offline?: boolean }> {
+}): Promise<
+  | { ok: true; member: PublicLeaderboardEntry; stats: LeaderboardStatsSummary; warnings: FairPlayWarning[] }
+  | { ok: false; status?: number; code?: string; error: string; warnings?: FairPlayWarning[]; offline?: boolean }
+> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return { ok: false, error: 'Offline — changes saved to this device.', offline: true };
   }
@@ -315,6 +423,7 @@ export async function updateLeaderboardProfile(payload: {
       ok?: boolean;
       member?: PublicLeaderboardEntry;
       stats?: LeaderboardStatsSummary;
+      warnings?: FairPlayWarning[];
       code?: string;
       error?: string;
     };
@@ -323,6 +432,7 @@ export async function updateLeaderboardProfile(payload: {
         ok: false,
         status: res.status,
         code: data.code,
+        warnings: Array.isArray(data.warnings) ? data.warnings : undefined,
         error: data.error || 'Could not update your profile.',
       };
     }
@@ -330,9 +440,92 @@ export async function updateLeaderboardProfile(payload: {
       ok: true,
       member: data.member,
       stats: data.stats as LeaderboardStatsSummary,
+      warnings: Array.isArray(data.warnings) ? data.warnings : [],
     };
   } catch {
     return { ok: false, error: 'Network error while syncing.', offline: true };
+  }
+}
+
+export async function toggleFollowMember(
+  targetLibraryId: string,
+): Promise<
+  | { ok: true; following: boolean; followingIds: string[]; followingCount: number; followersCount: number }
+  | { ok: false; error: string; warning?: FairPlayWarning; offline?: boolean }
+> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { ok: false, offline: true, error: 'Connect to the internet to follow rivals.' };
+  }
+  try {
+    const res = await fetch('/api/leaderboard/follow', {
+      method: 'POST',
+      cache: 'no-store',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetLibraryId }),
+    });
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      following?: boolean;
+      followingIds?: string[];
+      followingCount?: number;
+      followersCount?: number;
+      warning?: FairPlayWarning;
+      error?: string;
+    };
+    if (!res.ok || typeof data.following !== 'boolean') {
+      return {
+        ok: false,
+        error: data.error || 'Could not update rival status.',
+        warning: data.warning,
+      };
+    }
+    return {
+      ok: true,
+      following: data.following,
+      followingIds: Array.isArray(data.followingIds) ? data.followingIds : [],
+      followingCount: data.followingCount ?? 0,
+      followersCount: data.followersCount ?? 0,
+    };
+  } catch {
+    return { ok: false, offline: true, error: 'Server unreachable right now.' };
+  }
+}
+
+export async function fetchSocialProfile(): Promise<SocialProfileResponse | null> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
+  try {
+    const res = await fetch('/api/leaderboard/social', {
+      cache: 'no-store',
+      credentials: 'same-origin',
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as SocialProfileResponse;
+    if (!data?.ok || !data.member) return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchCompareMembers(
+  targetLibraryId: string,
+): Promise<CompareResponse | { ok: false; error: string }> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { ok: false, error: 'Connect online to compare stats side-by-side.' };
+  }
+  try {
+    const res = await fetch(`/api/leaderboard/compare/${encodeURIComponent(targetLibraryId)}`, {
+      cache: 'no-store',
+      credentials: 'same-origin',
+    });
+    const data = (await res.json().catch(() => ({}))) as CompareResponse & { error?: string };
+    if (!res.ok || !data.ok) {
+      return { ok: false, error: data.error || 'Could not load comparison right now.' };
+    }
+    return data;
+  } catch {
+    return { ok: false, error: 'Network error loading comparison.' };
   }
 }
 

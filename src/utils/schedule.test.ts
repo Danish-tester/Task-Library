@@ -2,8 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_PREFERENCES,
-  DEFAULT_SHELVES,
-  DEFAULT_TASKS,
   ROYALTY_FREE_LIBRARY,
   STORAGE_KEY,
   buildBriefingText,
@@ -25,9 +23,12 @@ import {
   formatTimerClock,
   getAdjacentMusicTrackId,
   getLocalDateIso,
+  getNextPendingTask,
   getNotificationOffsetsForMode,
   getShelfMotivationQuote,
   getTaskTargetTimestamp,
+  isTaskCarriedOver,
+  isTaskDueOnActiveDay,
   loadPersistedState,
   openOnlyShelf,
   removeShelfAndTasks,
@@ -38,6 +39,21 @@ import {
   toggleSingleOpenShelf,
   type StorageLike,
 } from './schedule';
+
+const FIXTURE_SHELVES = [
+  { id: 'morning', name: 'Morning Errands', timeWindow: '10:00 AM – 2:00 PM', accent: 'amber' as const, collapsed: false },
+  { id: 'personal', name: 'Personal Works', timeWindow: '3:00 PM – 7:00 PM', accent: 'emerald' as const, collapsed: false },
+];
+
+const FIXTURE_TASKS = [
+  { id: 'morning-1', time: '11:00', title: 'Review lecture notes', shelfId: 'morning', completed: false },
+  { id: 'morning-2', time: '12:30', title: 'Pick up parcel copies', shelfId: 'morning', completed: false },
+  { id: 'morning-3', time: '13:15', title: 'Submit lab sheet', shelfId: 'morning', completed: false },
+  { id: 'morning-4', time: '14:00', title: 'Organize desk drawer', shelfId: 'morning', completed: false },
+  { id: 'personal-1', time: '16:00', title: 'Evening run', shelfId: 'personal', completed: false },
+  { id: 'personal-2', time: '17:30', title: 'Read 20 pages', shelfId: 'personal', completed: false },
+  { id: 'personal-3', time: '19:00', title: 'Journal reflection', shelfId: 'personal', completed: false },
+];
 
 test('formatTime12h and formatTimerClock format timestamps cleanly', () => {
   assert.equal(formatTime12h('11:00'), '11:00 AM');
@@ -84,9 +100,9 @@ test('formatCountdown handles completed, upcoming, imminent, due, and overdue st
 
 test('computeStats tracks completion and per-shelf remaining counts including custom shelves', () => {
   const academicShelf = createShelf('Academic', 'Afternoon', 'indigo');
-  const shelves = [...DEFAULT_SHELVES, academicShelf];
+  const shelves = [...FIXTURE_SHELVES, academicShelf];
   const tasks = [
-    ...DEFAULT_TASKS.map((task, idx) =>
+    ...FIXTURE_TASKS.map((task, idx) =>
       idx === 0 || idx === 4 ? { ...task, completed: true } : task,
     ),
     createTask('Math seminar', '15:00', academicShelf.id),
@@ -103,7 +119,7 @@ test('computeStats tracks completion and per-shelf remaining counts including cu
 });
 
 test('clearCompletedTasks and shiftOverdueTasksForward update tasks deterministically', () => {
-  const tasks = DEFAULT_TASKS.map((t, i) =>
+  const tasks = FIXTURE_TASKS.map((t, i) =>
     i === 0 ? { ...t, completed: true } : t,
   );
   const cleared = clearCompletedTasks(tasks);
@@ -114,22 +130,22 @@ test('clearCompletedTasks and shiftOverdueTasksForward update tasks deterministi
   // 12:30 PM was overdue -> shifted to 13:30
   assert.equal(shifted.shiftedCount, 1);
   assert.equal(
-    shifted.tasks.some((t) => t.title === 'Get Aadhaar photocopies' && t.time === '13:30'),
+    shifted.tasks.some((t) => t.title === 'Pick up parcel copies' && t.time === '13:30'),
     true,
   );
 });
 
 test('getShelfMotivationQuote reads shelf and task titles', () => {
-  const quote = getShelfMotivationQuote(DEFAULT_TASKS, DEFAULT_SHELVES, 0);
-  assert.match(quote, /Town Works/);
-  assert.match(quote, /Aadhaar biometric/);
+  const quote = getShelfMotivationQuote(FIXTURE_TASKS, FIXTURE_SHELVES, 0);
+  assert.match(quote, /Morning Errands/);
+  assert.match(quote, /Review lecture notes/);
 });
 
 test('createShelf and removeShelfAndTasks manage custom shelves cleanly', () => {
   const academic = createShelf('Academic', '2:00 PM – 4:00 PM', 'indigo');
-  const shelves = [...DEFAULT_SHELVES, academic];
+  const shelves = [...FIXTURE_SHELVES, academic];
   const academicTask = createTask('Read research paper', '14:30', academic.id);
-  const tasks = [...DEFAULT_TASKS, academicTask];
+  const tasks = [...FIXTURE_TASKS, academicTask];
 
   const removed = removeShelfAndTasks(shelves, tasks, academic.id);
   assert.equal(removed.shelves.length, 2);
@@ -137,7 +153,7 @@ test('createShelf and removeShelfAndTasks manage custom shelves cleanly', () => 
 });
 
 test('sortTasksByTime sorts tasks chronologically', () => {
-  const unsorted = [DEFAULT_TASKS[4], DEFAULT_TASKS[0], DEFAULT_TASKS[2]];
+  const unsorted = [FIXTURE_TASKS[4], FIXTURE_TASKS[0], FIXTURE_TASKS[2]];
   const sorted = sortTasksByTime(unsorted);
   assert.deepEqual(
     sorted.map((t) => t.time),
@@ -150,24 +166,24 @@ test('findDueTasksForMinute triggers only on active date matching incomplete tas
   const dec16At1100 = new Date(2026, 11, 16, 11, 0, 12);
   const notified = new Set<string>();
 
-  assert.equal(findDueTasksForMinute(DEFAULT_TASKS, dec16At1100, notified, '2026-12-17').length, 0);
+  assert.equal(findDueTasksForMinute(FIXTURE_TASKS, dec16At1100, notified, '2026-12-17').length, 0);
 
-  const due = findDueTasksForMinute(DEFAULT_TASKS, dec17At1100, notified, '2026-12-17');
+  const due = findDueTasksForMinute(FIXTURE_TASKS, dec17At1100, notified, '2026-12-17');
   assert.equal(due.length, 1);
-  assert.equal(due[0].id, 'town-1');
+  assert.equal(due[0].id, 'morning-1');
 
-  notified.add('town-1@11:00');
-  assert.equal(findDueTasksForMinute(DEFAULT_TASKS, dec17At1100, notified, '2026-12-17').length, 0);
+  notified.add('morning-1@11:00');
+  assert.equal(findDueTasksForMinute(FIXTURE_TASKS, dec17At1100, notified, '2026-12-17').length, 0);
 });
 
 test('briefing and next task builders produce concise summaries across custom shelves', () => {
-  const briefing = buildBriefingText(DEFAULT_TASKS, DEFAULT_SHELVES);
+  const briefing = buildBriefingText(FIXTURE_TASKS, FIXTURE_SHELVES);
   assert.match(briefing, /7 of 7 tasks remaining/);
-  assert.match(briefing, /4 in Town Works and 3 in Personal Works/);
+  assert.match(briefing, /4 in Morning Errands and 3 in Personal Works/);
 
   const target = getTaskTargetTimestamp('11:00', '2026-12-17');
-  const nextText = buildNextTaskText(DEFAULT_TASKS, target - 120_000);
-  assert.match(nextText, /Update brother's Aadhaar biometric/);
+  const nextText = buildNextTaskText(FIXTURE_TASKS, target - 120_000);
+  assert.match(nextText, /Review lecture notes/);
 });
 
 test('loadPersistedState migrates legacy v1 storage, archives prior day, and persists history', () => {
@@ -182,6 +198,16 @@ test('loadPersistedState migrates legacy v1 storage, archives prior day, and per
   store.set(
     STORAGE_KEY,
     JSON.stringify({
+      activeDateIso: '2026-12-17',
+      shelves: [
+        {
+          id: 'town',
+          name: 'Town',
+          timeWindow: 'Morning',
+          accent: 'amber',
+          collapsed: false,
+        },
+      ],
       tasks: [
         {
           id: 'town-1',
@@ -236,12 +262,12 @@ test('loadPersistedState migrates legacy v1 storage, archives prior day, and per
 
 test('royalty-free music library filters by category and cycles tracks cleanly', () => {
   assert.equal(filterMusicTracksByCategory('All').length, ROYALTY_FREE_LIBRARY.length);
-  const pianoTracks = filterMusicTracksByCategory('Piano');
-  assert.equal(pianoTracks.every((t) => t.category === 'Piano'), true);
-  assert.equal(pianoTracks.length >= 2, true);
+  const calmTracks = filterMusicTracksByCategory('Calm');
+  assert.equal(calmTracks.every((t) => t.category === 'Calm'), true);
+  assert.equal(calmTracks.length >= 2, true);
 
-  assert.equal(getAdjacentMusicTrackId(pianoTracks[0].id, 'next', pianoTracks), pianoTracks[1].id);
-  assert.equal(getAdjacentMusicTrackId(pianoTracks[0].id, 'prev', pianoTracks), pianoTracks[pianoTracks.length - 1].id);
+  assert.equal(getAdjacentMusicTrackId(calmTracks[0].id, 'next', calmTracks), calmTracks[1].id);
+  assert.equal(getAdjacentMusicTrackId(calmTracks[0].id, 'prev', calmTracks), calmTracks[calmTracks.length - 1].id);
 });
 
 test('computeProductivityScore, rolloverToCurrentDate, and computeAggregateStats track streaks accurately', () => {
@@ -257,7 +283,7 @@ test('computeProductivityScore, rolloverToCurrentDate, and computeAggregateStats
   const day1State = {
     activeDateIso: '2026-12-17',
     todayFocusMinutes: 25,
-    shelves: [...DEFAULT_SHELVES, customShelf],
+    shelves: [...FIXTURE_SHELVES, customShelf],
     tasks: [
       { id: 't1', time: '09:00', title: 'Morning walk', shelfId: 'personal', completed: true },
       { id: 't2', time: '14:00', title: 'Read chapter', shelfId: customShelf.id, completed: false },
@@ -326,8 +352,8 @@ test('stats never reset backward in time or when non-legacy activeDateIso is mis
   const todayState = {
     activeDateIso: '2026-12-23',
     todayFocusMinutes: 50,
-    shelves: DEFAULT_SHELVES,
-    tasks: DEFAULT_TASKS.map((t, i) => ({ ...t, completed: i < 3 })),
+    shelves: FIXTURE_SHELVES,
+    tasks: FIXTURE_TASKS.map((t, i) => ({ ...t, completed: i < 3 })),
     history: [],
     preferences: DEFAULT_PREFERENCES,
   };
@@ -354,8 +380,8 @@ test('stats never reset backward in time or when non-legacy activeDateIso is mis
     STORAGE_KEY,
     JSON.stringify({
       todayFocusMinutes: 25,
-      shelves: DEFAULT_SHELVES,
-      tasks: DEFAULT_TASKS.map((t, i) => ({ ...t, completed: i < 2 })),
+      shelves: FIXTURE_SHELVES,
+      tasks: FIXTURE_TASKS.map((t, i) => ({ ...t, completed: i < 2 })),
       history: [],
       preferences: DEFAULT_PREFERENCES,
     }),
@@ -371,8 +397,8 @@ test('stats never reset backward in time or when non-legacy activeDateIso is mis
     JSON.stringify({
       activeDateIso: '2026-12-24',
       todayFocusMinutes: 40,
-      shelves: DEFAULT_SHELVES,
-      tasks: DEFAULT_TASKS.map((t, i) => ({ ...t, completed: i < 4 })),
+      shelves: FIXTURE_SHELVES,
+      tasks: FIXTURE_TASKS.map((t, i) => ({ ...t, completed: i < 4 })),
       history: [],
       preferences: DEFAULT_PREFERENCES,
     }),
@@ -429,3 +455,114 @@ test('notification modes trigger Normal (5m, due) and Rapid (5m, 3m, 2m, 1m, due
   }
   assert.deepEqual(rapidOffsetsHit, [5, 3, 2, 1, 0]);
 });
+
+test('rollover retires completed once tasks, carries over unfinished once tasks, keeps empty shelves, and skips unscheduled weekday tasks', () => {
+  const shelf = createShelf('Reading', 'Evening', 'emerald');
+  const emptyShelf = createShelf('Notes', 'Anytime', 'slate');
+
+  // 2026-12-26 is Saturday; 2026-12-25 is Friday
+  const fridayState = {
+    activeDateIso: '2026-12-25',
+    todayFocusMinutes: 15,
+    shelves: [shelf, emptyShelf],
+    tasks: [
+      {
+        id: 'once-done',
+        time: '09:00',
+        title: 'Submit form',
+        shelfId: shelf.id,
+        completed: true,
+        recurrence: 'once' as const,
+        scheduledDateIso: '2026-12-25',
+      },
+      {
+        id: 'once-open',
+        time: '11:00',
+        title: 'Buy notebook',
+        shelfId: shelf.id,
+        completed: false,
+        recurrence: 'once' as const,
+        scheduledDateIso: '2026-12-25',
+      },
+      {
+        id: 'weekday-only',
+        time: '15:00',
+        title: 'Standup prep',
+        shelfId: shelf.id,
+        completed: true,
+        recurrence: 'weekdays' as const,
+      },
+      {
+        id: 'daily-task',
+        time: '20:00',
+        title: 'Journal',
+        shelfId: shelf.id,
+        completed: true,
+        recurrence: 'daily' as const,
+      },
+    ],
+    history: [],
+    preferences: DEFAULT_PREFERENCES,
+  };
+
+  // Roll over from Friday Dec 25 -> Saturday Dec 26
+  const rolledSat = rolloverToCurrentDate(fridayState, '2026-12-26');
+  assert.equal(rolledSat.rolledOver, true);
+  // Empty secondary shelf survives rollover
+  assert.equal(rolledSat.state.shelves.length, 2);
+  assert.ok(rolledSat.state.shelves.some((s) => s.id === emptyShelf.id));
+
+  // Completed one-time task is archived in Friday history AND retired from active tasks
+  assert.equal(rolledSat.state.history.length, 1);
+  assert.equal(rolledSat.state.history[0].totalTasks, 4);
+  assert.equal(rolledSat.state.history[0].completedTasks, 3);
+  assert.equal(rolledSat.state.tasks.some((t) => t.id === 'once-done'), false);
+
+  // Unfinished one-time task carries over unchecked and is flagged as carried over
+  const carried = rolledSat.state.tasks.find((t) => t.id === 'once-open');
+  assert.ok(carried);
+  assert.equal(carried.completed, false);
+  assert.equal(carried.scheduledDateIso, '2026-12-25');
+  assert.equal(isTaskCarriedOver(carried, '2026-12-26'), true);
+  assert.equal(isTaskDueOnActiveDay(carried, '2026-12-26'), true);
+
+  // Weekday task stays on shelf, resets completed to false, and is NOT due on Saturday
+  const weekday = rolledSat.state.tasks.find((t) => t.id === 'weekday-only');
+  assert.ok(weekday);
+  assert.equal(weekday.completed, false);
+  assert.deepEqual(weekday.completedDates, ['2026-12-25']);
+  assert.equal(isTaskDueOnActiveDay(weekday, '2026-12-26'), false);
+
+  // Daily task resets unchecked and preserves history
+  const daily = rolledSat.state.tasks.find((t) => t.id === 'daily-task');
+  assert.ok(daily);
+  assert.equal(daily.completed, false);
+  assert.deepEqual(daily.completedDates, ['2026-12-25']);
+  assert.equal(isTaskDueOnActiveDay(daily, '2026-12-26'), true);
+
+  // Alerts and nextPendingTask ignore the unscheduled weekday task on Saturday
+  const satMorning = new Date(2026, 11, 26, 14, 55, 0);
+  assert.equal(
+    findDueTaskAlerts(rolledSat.state.tasks, satMorning, new Set(), '2026-12-26', 'normal').length,
+    0,
+  );
+  const nextOnSat = getNextPendingTask(rolledSat.state.tasks, satMorning.getTime(), '2026-12-26');
+  assert.equal(nextOnSat?.id, 'daily-task');
+
+  // Saturday -> Sunday archive should exclude the unscheduled weekday-only task from totalTasks
+  const satDone = {
+    ...rolledSat.state,
+    tasks: rolledSat.state.tasks.map((t) =>
+      t.id === 'once-open' || t.id === 'daily-task' ? { ...t, completed: true } : t,
+    ),
+  };
+  const rolledSun = rolloverToCurrentDate(satDone, '2026-12-27');
+  const satRecord = rolledSun.state.history.find((h) => h.dateIso === '2026-12-26');
+  assert.ok(satRecord);
+  assert.equal(satRecord.totalTasks, 2);
+  assert.equal(satRecord.completedTasks, 2);
+  assert.equal(satRecord.completionRate, 100);
+  // Now completed carried-over one-time task is retired on Sunday
+  assert.equal(rolledSun.state.tasks.some((t) => t.id === 'once-open'), false);
+});
+

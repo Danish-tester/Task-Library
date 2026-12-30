@@ -1,14 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AndroidDownloadModal } from './components/AndroidDownloadModal';
 import { AppShell } from './components/AppShell';
 import { AssistantPanel } from './components/AssistantPanel';
 import { BlueprintPreviewSheet } from './components/BlueprintPreviewSheet';
 import { FocusView } from './components/FocusView';
 import { FutureDateModal } from './components/FutureDateModal';
 import { LeaderboardView } from './components/LeaderboardView';
+import { UniversesHub } from './components/UniversesHub';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { PWAInstallFloatingBanner } from './components/PWAInstallBanner';
-import { PWAUpdatePrompt } from './components/PWAUpdatePrompt';
 import {
   TesterAccessGate,
   hasAcceptedTesterNotice,
@@ -81,6 +79,7 @@ import {
   parseLocalCompanionActions,
   sanitizeCompanionActions,
 } from './utils/companionActions';
+import type { RankSnapshotForSaturn } from './utils/rankAnalyst';
 import {
   PINNED_ROUTINE_SHELF_ID,
   PINNED_TASK_PREFIX,
@@ -139,13 +138,11 @@ import {
   setSfxPack,
   unlockSfxAudio,
 } from './services/soundEffects';
-import { ambientAudio } from './services/ambientAudio';
 import {
   speakWithSoftFemaleAi,
   stopSpeaking,
 } from './services/speechService';
 import type {
-  AmbientSoundId,
   AppTab,
   AvatarAccent,
   BestFocusTime,
@@ -243,7 +240,6 @@ export default function App() {
   const [isChatting, setIsChatting] = useState(false);
   const [voiceStatus, setVoiceStatus] = useState<string>('Ready for today');
   const [toast, setToast] = useState<ToastNotice | null>(null);
-  const [isAndroidModalOpen, setIsAndroidModalOpen] = useState(false);
   const [accessStatus, setAccessStatus] = useState<AccessStatusResponse | null>(null);
   const [accessGateOpen, setAccessGateOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<AppTab>('shelves');
@@ -285,9 +281,6 @@ export default function App() {
   const darkGlowIntensity: DarkGlowIntensity = state.preferences.darkGlowIntensity ?? 'subtle';
   const saturnStyle: SaturnStyle = state.preferences.saturnStyle ?? 'buddy';
   const saturnAvatar: SaturnAvatarVariant = state.preferences.saturnAvatar ?? 'classic';
-  const ambientSound: AmbientSoundId = state.preferences.ambientSound ?? 'off';
-  const ambientVolume: number =
-    typeof state.preferences.ambientVolume === 'number' ? state.preferences.ambientVolume : 0.35;
   const morningNoteEnabled = state.preferences.morningNoteEnabled !== false;
   const eveningNoteEnabled = state.preferences.eveningNoteEnabled !== false;
   const workSchedule = state.userProfile?.workSchedule ?? null;
@@ -296,6 +289,7 @@ export default function App() {
   const customTemplates = state.customTemplates ?? [];
   const pinnedGoals = state.pinnedGoals ?? [];
   const companionMessages = state.companionMessages ?? [];
+  const [saturnRankSnapshot, setSaturnRankSnapshot] = useState<RankSnapshotForSaturn | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<{
     actions: CompanionAction[];
     replyText: string;
@@ -304,11 +298,37 @@ export default function App() {
     liveNow: Date;
   } | null>(null);
 
-  // Focus Timer state
-  const [focusSecondsLeft, setFocusSecondsLeft] = useState<number>(
-    () => state.preferences.focusMinutes * 60,
-  );
-  const [isFocusRunning, setIsFocusRunning] = useState(false);
+  // Focus Timer state (persisted so active/paused countdowns survive reload/lock)
+  const [focusSecondsLeft, setFocusSecondsLeft] = useState<number>(() => {
+    try {
+      const raw = window.localStorage.getItem('library_focus_timer_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as { endMs?: number | null; secondsLeft?: number; running?: boolean };
+        if (parsed.running && typeof parsed.endMs === 'number') {
+          return Math.max(0, Math.ceil((parsed.endMs - Date.now()) / 1000));
+        }
+        if (typeof parsed.secondsLeft === 'number' && parsed.secondsLeft >= 0) {
+          return parsed.secondsLeft;
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return state.preferences.focusMinutes * 60;
+  });
+  const [isFocusRunning, setIsFocusRunning] = useState<boolean>(() => {
+    try {
+      const raw = window.localStorage.getItem('library_focus_timer_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as { endMs?: number | null; running?: boolean };
+        return Boolean(parsed.running && typeof parsed.endMs === 'number' && parsed.endMs > Date.now());
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return false;
+  });
+  const [completedSessionMinutes, setCompletedSessionMinutes] = useState<number | null>(null);
 
   // Single persistent royalty-free music player state (continues seamlessly across tabs)
   const [isMusicPlaying, setIsMusicPlaying] = useState(false);
@@ -391,7 +411,17 @@ export default function App() {
     return () => setOnAccessRequired(null);
   }, []);
 
+  const isFocusRunningRef = useRef(false);
+  isFocusRunningRef.current = isFocusRunning;
+
   const showToast = useCallback((notice: Omit<ToastNotice, 'id'>) => {
+    // Quiet Mode holds non-essential alerts until the active Focus session ends
+    const quietActive =
+      isFocusRunningRef.current &&
+      Boolean(latestStateRef.current.preferences.quietModeDuringFocus);
+    if (quietActive && notice.title !== 'Focus session complete' && !notice.actionLabel) {
+      return;
+    }
     if (toastTimerRef.current !== null) {
       window.clearTimeout(toastTimerRef.current);
     }
@@ -437,7 +467,6 @@ export default function App() {
     state.activeDateIso,
     state.preferences.saturnStyle,
     state.preferences.saturnAvatar,
-    state.preferences.ambientSound,
   ]);
 
   const handleAccessVerified = useCallback(
@@ -547,45 +576,6 @@ export default function App() {
     },
     [triggerSaturnMoment],
   );
-
-  const handleSelectAmbientSound = useCallback((id: AmbientSoundId) => {
-    setState((prev) => ({
-      ...prev,
-      preferences: {
-        ...prev.preferences,
-        ambientSound: id,
-      },
-    }));
-    const current = latestStateRef.current.preferences;
-    ambientAudio.setAmbient(
-      id,
-      current.soundEnabled,
-      typeof current.ambientVolume === 'number' ? current.ambientVolume : 0.35,
-    );
-  }, []);
-
-  const handleChangeAmbientVolume = useCallback((vol: number) => {
-    const clamped = Math.max(0, Math.min(1, Number(vol.toFixed(2))));
-    setState((prev) => ({
-      ...prev,
-      preferences: {
-        ...prev.preferences,
-        ambientVolume: clamped,
-      },
-    }));
-    ambientAudio.setVolume(clamped);
-  }, []);
-
-  // Keep procedural ambient soundscape synced with preferences & stop cleanly on unmount
-  useEffect(() => {
-    ambientAudio.setAmbient(ambientSound, state.preferences.soundEnabled, ambientVolume);
-  }, [ambientSound, ambientVolume, state.preferences.soundEnabled]);
-
-  useEffect(() => {
-    return () => {
-      ambientAudio.stop();
-    };
-  }, []);
 
   const handleSaturnSleepNotice = useCallback(() => {
     showToast({
@@ -793,19 +783,37 @@ export default function App() {
     };
   }, [isFocusRunning]);
 
+  // Persist focus timer state so pause/resume survives reloads cleanly
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'library_focus_timer_v1',
+        JSON.stringify({
+          running: isFocusRunning,
+          endMs: isFocusRunning ? focusEndMsRef.current : null,
+          secondsLeft: focusSecondsLeft,
+        }),
+      );
+    } catch {
+      // Ignore quota errors
+    }
+  }, [isFocusRunning, focusSecondsLeft]);
+
   // Log completed Focus Timer block into todayFocusMinutes cleanly
   useEffect(() => {
     if (isFocusRunning && focusSecondsLeft === 0) {
+      const earned = state.preferences.focusMinutes;
       focusEndMsRef.current = null;
       setIsFocusRunning(false);
+      setCompletedSessionMinutes(earned);
       playTimerEndSfx(state.preferences.soundEnabled);
       setState((prev) => ({
         ...prev,
-        todayFocusMinutes: prev.todayFocusMinutes + prev.preferences.focusMinutes,
+        todayFocusMinutes: prev.todayFocusMinutes + earned,
       }));
       showToast({
         title: 'Focus session complete',
-        detail: `${state.preferences.focusMinutes}m block logged to Your Journey.`,
+        detail: `${earned}m block logged to Your Journey.`,
         tone: 'emerald',
       });
     }
@@ -939,6 +947,7 @@ export default function App() {
       weeklyReviewNotes: state.weeklyReviewNotes,
       userProfile: state.userProfile,
       saturnStyle,
+      rankSnapshot: saturnRankSnapshot,
     });
   }, [
     pinnedGoals,
@@ -955,6 +964,7 @@ export default function App() {
     state.userProfile,
     saturnStyle,
     workSchedule,
+    saturnRankSnapshot,
   ]);
 
   const personalizedQuickCommands = useMemo(
@@ -1804,6 +1814,23 @@ export default function App() {
     }
   }, [isMusicPlaying, state.preferences.soundEnabled]);
 
+  const handlePauseMusic = useCallback(() => {
+    const audioEl = audioRef.current;
+    if (audioEl) audioEl.pause();
+    setIsMusicPlaying(false);
+    setIsMusicBuffering(false);
+  }, []);
+
+  const handleToggleQuietMode = useCallback(() => {
+    setState((prev) => ({
+      ...prev,
+      preferences: {
+        ...prev.preferences,
+        quietModeDuringFocus: !prev.preferences.quietModeDuringFocus,
+      },
+    }));
+  }, []);
+
   const handleStepTrack = useCallback(
     (direction: 'prev' | 'next' | -1 | 1) => {
       const normalized = direction === -1 ? 'prev' : direction === 1 ? 'next' : direction;
@@ -2102,7 +2129,16 @@ export default function App() {
 
       setState((prev) => {
         playAddSfx(prev.preferences.soundEnabled);
-        const newTask = createTask(cleanedTitle, time, shelfId, options);
+        const effRecurrence = options?.recurrence ?? 'daily';
+        const resolvedOptions: TaskMetaOptions = {
+          ...options,
+          scheduledDateIso:
+            options?.scheduledDateIso ??
+            (effRecurrence === 'once' || effRecurrence === 'weekly'
+              ? prev.activeDateIso
+              : undefined),
+        };
+        const newTask = createTask(cleanedTitle, time, shelfId, resolvedOptions);
         return {
           ...prev,
           tasks: sortTasksByTime([...prev.tasks, newTask]),
@@ -2133,7 +2169,21 @@ export default function App() {
         if (!exists) return prev;
         playCompleteSfx(prev.preferences.soundEnabled);
         const nextTasks = sortTasksByTime(
-          prev.tasks.map((t) => (t.id === taskId ? { ...t, ...patch } : t)),
+          prev.tasks.map((t) => {
+            if (t.id !== taskId) return t;
+            const nextRecurrence = patch.recurrence ?? t.recurrence ?? 'daily';
+            const needsAnchorDate =
+              nextRecurrence === 'once' || nextRecurrence === 'weekly';
+            return {
+              ...t,
+              ...patch,
+              scheduledDateIso: needsAnchorDate
+                ? patch.recurrence === 'once' && t.recurrence !== 'once'
+                  ? prev.activeDateIso
+                  : t.scheduledDateIso ?? prev.activeDateIso
+                : t.scheduledDateIso,
+            };
+          }),
         );
         return {
           ...prev,
@@ -2792,7 +2842,7 @@ export default function App() {
     const permission = await requestNotificationPermission();
     if (permission === 'granted') {
       sentDesktop = sendDesktopNotification(
-        'The Library Reminder',
+        'Task Library Reminder',
         'Notifications are ready for your scheduled routines.',
       );
     }
@@ -3088,7 +3138,7 @@ export default function App() {
           title: `Account created · ${payload.libraryId}`,
           detail: payload.offlineOnly
             ? `Saved offline for ${payload.name}. Will sync automatically when online.`
-            : `Welcome to The Library, ${payload.name}!`,
+            : `Welcome to Task Library, ${payload.name}!`,
           tone: 'emerald',
         });
       } else {
@@ -3476,26 +3526,115 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'ranks' && (
-          <LeaderboardView
+        {activeTab === 'universes' && (
+          <UniversesHub
             profile={profileForPanel}
-            score={libraryScore}
-            tasksCompleted={
-              state.tasks.filter((t) => t.completed).length +
-              state.history.reduce((sum, h) => sum + (h.completedTasks || 0), 0)
-            }
-            focusMinutes={
-              state.todayFocusMinutes +
-              state.history.reduce((sum, h) => sum + (h.focusMinutes || 0), 0)
-            }
-            activeStreak={companionContext.activeStreak}
-            saturnAvatar={saturnAvatar}
-            liteEffects={liteEffects}
-            onUpdateProfile={handleUpdateLeaderboardProfile}
-            onSelectSaturnAvatar={handleSelectSaturnAvatar}
-            onOfflineLogin={handleOfflineLogin}
+            existingTasks={state.tasks}
+            workSchedule={workSchedule}
+            localFallbackXp={libraryScore.totalXp}
+            onJoinFocus={() => setActiveTab('focus')}
+            onAddOrbitSessionToTimetable={(session) => {
+              const dt = new Date(session.startAtIso);
+              const pad = (n: number) => String(n).padStart(2, '0');
+              const valid = Number.isFinite(dt.getTime());
+              const timeStr = valid ? `${pad(dt.getHours())}:${pad(dt.getMinutes())}` : '18:00';
+              const dateIso = valid
+                ? `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`
+                : undefined;
+              setState((prev) => {
+                let nextShelves = prev.shelves;
+                let targetShelfId = prev.shelves[0]?.id;
+                if (!targetShelfId) {
+                  const shelf = createShelf('Orbit Sessions', 'Flexible', 'indigo');
+                  nextShelves = [shelf];
+                  targetShelfId = shelf.id;
+                }
+                const task = createTask(session.title, timeStr, targetShelfId, {
+                  estimatedMinutes: session.durationMinutes,
+                  recurrence: 'once',
+                  priority: 'normal',
+                  scheduledDateIso: dateIso ?? prev.activeDateIso,
+                });
+                return {
+                  ...prev,
+                  shelves: openOnlyShelf(nextShelves, targetShelfId),
+                  tasks: sortTasksByTime([...prev.tasks, task]),
+                };
+              });
+              showToast({
+                title: 'Orbit Session added',
+                detail: `${session.title} at ${timeStr} (${session.durationMinutes}m).`,
+                tone: 'emerald',
+              });
+            }}
+            onConfirmFlightPlan={(blocks) => {
+              setState((prev) => {
+                let nextShelves = prev.shelves;
+                let targetShelfId = prev.shelves[0]?.id;
+                if (!targetShelfId) {
+                  const shelf = createShelf('Flight Plan', 'Flexible', 'indigo');
+                  nextShelves = [shelf];
+                  targetShelfId = shelf.id;
+                }
+                const createdTasks = blocks.map((b) =>
+                  createTask(b.title, b.time, targetShelfId!, {
+                    estimatedMinutes: b.durationMinutes,
+                    recurrence: 'once',
+                    priority: b.kind === 'goal' ? 'core' : 'normal',
+                    scheduledDateIso: prev.activeDateIso,
+                  }),
+                );
+                return {
+                  ...prev,
+                  shelves: openOnlyShelf(nextShelves, targetShelfId!),
+                  tasks: sortTasksByTime([...prev.tasks, ...createdTasks]),
+                };
+              });
+            }}
             onNotify={(title, detail, tone = 'emerald') =>
               showToast({ title, detail: detail ?? '', tone })
+            }
+            ranksContent={
+              <LeaderboardView
+                profile={profileForPanel}
+                score={libraryScore}
+                tasksCompleted={
+                  state.tasks.filter((t) => t.completed).length +
+                  state.history.reduce((sum, h) => sum + (h.completedTasks || 0), 0)
+                }
+                focusMinutes={
+                  state.todayFocusMinutes +
+                  state.history.reduce((sum, h) => sum + (h.focusMinutes || 0), 0)
+                }
+                activeStreak={companionContext.activeStreak}
+                saturnAvatar={saturnAvatar}
+                liteEffects={liteEffects}
+                currentTasks={state.tasks}
+                onBorrowBook={(book) => {
+                  setState((prev) => {
+                    const shelf = createShelf(book.title.slice(0, 32), 'Borrowed', 'indigo');
+                    const createdTasks = book.tasks.map((t) =>
+                      createTask(t.title, t.time || '09:00', shelf.id, {
+                        estimatedMinutes: t.durationMinutes || 30,
+                        recurrence: 'once',
+                        priority: 'normal',
+                        scheduledDateIso: prev.activeDateIso,
+                      }),
+                    );
+                    return {
+                      ...prev,
+                      shelves: openOnlyShelf([...prev.shelves, shelf], shelf.id),
+                      tasks: sortTasksByTime([...prev.tasks, ...createdTasks]),
+                    };
+                  });
+                }}
+                onUpdateProfile={handleUpdateLeaderboardProfile}
+                onSelectSaturnAvatar={handleSelectSaturnAvatar}
+                onOfflineLogin={handleOfflineLogin}
+                onNotify={(title, detail, tone = 'emerald') =>
+                  showToast({ title, detail: detail ?? '', tone })
+                }
+              />
             }
           />
         )}
@@ -3520,15 +3659,20 @@ export default function App() {
             volume={musicVolume}
             onChangeVolume={setMusicVolume}
             onToggleMusicPlay={handleToggleMusicPlay}
+            onPauseMusic={handlePauseMusic}
             onSelectTrack={handleSelectTrackId}
             onStepTrack={(dir) => handleStepTrack(dir)}
+            quietMode={Boolean(state.preferences.quietModeDuringFocus)}
+            onToggleQuietMode={handleToggleQuietMode}
+            completedSessionMinutes={completedSessionMinutes}
+            onDismissCompletedSession={() => setCompletedSessionMinutes(null)}
+            onOpenMoments={() => {
+              setProfileSubTab('moments');
+              setActiveTab('profile');
+            }}
             liteEffects={liteEffects}
             saturnAvatar={saturnAvatar}
             saturnMood={saturnMood}
-            ambientSound={ambientSound}
-            ambientVolume={ambientVolume}
-            onSelectAmbientSound={handleSelectAmbientSound}
-            onChangeAmbientVolume={handleChangeAmbientVolume}
             onSaturnReaction={handleSaturnReaction}
             onTapPurr={handleSaturnPurr}
             onSleepNotice={handleSaturnSleepNotice}
@@ -3579,18 +3723,14 @@ export default function App() {
             saturnMoment={resolvedSaturnMoment}
             saturnAvatar={saturnAvatar}
             saturnMood={saturnMood}
-            ambientSound={ambientSound}
-            ambientVolume={ambientVolume}
-            soundEnabled={state.preferences.soundEnabled}
             onSelectSaturnAvatar={handleSelectSaturnAvatar}
-            onSelectAmbientSound={handleSelectAmbientSound}
-            onChangeAmbientVolume={handleChangeAmbientVolume}
             onSaturnReaction={handleSaturnReaction}
             onTapPurr={handleSaturnPurr}
             onSleepNotice={handleSaturnSleepNotice}
             inviteLocked={Boolean(accessStatus?.required && !accessStatus.authenticated)}
             testerLabel={accessStatus?.label ?? null}
             onOpenAccessGate={() => setAccessGateOpen(true)}
+            onRankSnapshotLoaded={setSaturnRankSnapshot}
           />
         )}
 
@@ -3638,10 +3778,6 @@ export default function App() {
             onToggleMorningNote={handleToggleMorningNote}
             onToggleEveningNote={handleToggleEveningNote}
             onReplayTour={handleReplayTour}
-            onOpenAndroid={() => {
-              playSheetOpenSfx(state.preferences.soundEnabled);
-              setIsAndroidModalOpen(true);
-            }}
             onExportData={handleExportData}
             onImportData={handleImportData}
             onResetAppData={handleResetAppData}
@@ -3715,22 +3851,7 @@ export default function App() {
         onSpeakSummary={(summary) => speakSoftFemale(summary, 'Reading plan summary...')}
       />
 
-      {/* Modals & Guards (z-60 Android -> z-70 Tour -> z-80 Future Guard -> z-90 Toast) */}
-      <AndroidDownloadModal
-        open={isAndroidModalOpen}
-        onClose={() => {
-          playSheetCloseSfx(state.preferences.soundEnabled);
-          setIsAndroidModalOpen(false);
-        }}
-        onDownloaded={() =>
-          showToast({
-            title: 'Android SDK downloaded',
-            detail: 'Open daily-assistant-android-sdk.zip in Android Studio.',
-            tone: 'indigo',
-          })
-        }
-      />
-
+      {/* Modals & Guards (z-70 Tour -> z-80 Future Guard -> z-90 Toast) */}
       <WelcomeTutorial
         stage={tourStage}
         initialName={state.userProfile?.name ?? ''}
@@ -3764,8 +3885,6 @@ export default function App() {
         onClose={() => setAccessGateOpen(false)}
       />
 
-      <PWAUpdatePrompt />
-      <PWAInstallFloatingBanner />
       <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
       <OfflineIndicator />
     </div>

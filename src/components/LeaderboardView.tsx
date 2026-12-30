@@ -10,25 +10,31 @@ import {
   KeyRound,
   Loader2,
   RefreshCw,
+  Scale,
   ShieldCheck,
   Sparkles,
   Timer,
   Trash2,
   Trophy,
   UserCheck,
+  UserPlus,
   WifiOff,
   X,
 } from 'lucide-react';
 import type { AvatarAccent, SaturnAvatarVariant, UserProfile } from '../types/assistant';
 import {
   BATCH_TIERS,
+  XP_LEDGER_FORMULA,
   checkLocalNameAvailability,
   compressWinningMomentImage,
   computeDynamicBatchThresholds,
+  computeLegacyLevel,
   generateLibraryId,
   generatePinSalt,
+  getBoardMetricXp,
   getMinXpForBatch,
   getNextBatchTier,
+  getSeasonCountdown,
   hashOfflinePin,
   isSafeWinningImageDataUrl,
   isValidDisplayName,
@@ -36,19 +42,34 @@ import {
   normalizeUniqueName,
   resolveBatchForXp,
   sanitizeDisplayName,
+  sortEntriesForBoard,
   type BatchId,
+  type CompareSummary,
+  type FairPlayWarning,
   type LibraryScoreBreakdown,
   type OfflineIdentityRecord,
   type PublicLeaderboardEntry,
+  type RankBoardMode,
+  type SeasonCountdown,
 } from '../utils/leaderboard';
 import {
   checkServerNameAvailability,
+  fetchCompareMembers,
   fetchLeaderboard,
   registerLeaderboardMember,
+  toggleFollowMember,
   updateLeaderboardProfile,
   type LeaderboardStatsSummary,
+  type XpFormulaMetadata,
+  type XpSummaryPayload,
 } from '../utils/leaderboardClient';
+import { CompareMembersModal } from './CompareMembersModal';
+import { FairPlayWarningModal } from './FairPlayWarningModal';
 import { SaturnAvatar } from './SaturnAvatar';
+import { SeasonAtlasPanel } from './SeasonAtlasPanel';
+import { getCeremonyNotice, type CeremonyNotice } from '../utils/seasonAtlas';
+import type { SharedBookTask } from '../utils/atlasExtrasClient';
+import type { TaskItem } from '../types/assistant';
 
 const SPACE_STARS = [
   { top: '6%', left: '8%', size: 2, delay: '0s' },
@@ -121,6 +142,8 @@ interface LeaderboardViewProps {
   activeStreak: number;
   saturnAvatar: SaturnAvatarVariant;
   liteEffects?: boolean;
+  currentTasks?: readonly TaskItem[];
+  onBorrowBook?: (book: { title: string; tasks: SharedBookTask[] }) => void;
   onUpdateProfile: (patch: Partial<UserProfile>) => void;
   onSelectSaturnAvatar: (variant: SaturnAvatarVariant) => void;
   onOfflineLogin: (record: OfflineIdentityRecord) => void;
@@ -135,6 +158,8 @@ export function LeaderboardView({
   activeStreak,
   saturnAvatar,
   liteEffects = false,
+  currentTasks = [],
+  onBorrowBook,
   onUpdateProfile,
   onSelectSaturnAvatar,
   onOfflineLogin,
@@ -143,6 +168,9 @@ export function LeaderboardView({
   const [members, setMembers] = useState<PublicLeaderboardEntry[]>([]);
   const [stats, setStats] = useState<LeaderboardStatsSummary | null>(null);
   const [selfServerLibraryId, setSelfServerLibraryId] = useState<string | null>(null);
+  const [selfXpSummary, setSelfXpSummary] = useState<XpSummaryPayload | null>(null);
+  const [seasonCountdown, setSeasonCountdown] = useState<SeasonCountdown>(() => getSeasonCountdown());
+  const [xpFormula, setXpFormula] = useState<XpFormulaMetadata>(XP_LEDGER_FORMULA);
   const [online, setOnline] = useState<boolean>(
     typeof navigator === 'undefined' ? true : navigator.onLine,
   );
@@ -150,11 +178,29 @@ export function LeaderboardView({
   const [syncing, setSyncing] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
   const [batchFilter, setBatchFilter] = useState<BatchId | 'all'>('all');
+  const [rosterScope, setRosterScope] = useState<'all' | 'following'>('all');
+  const [boardMode, setBoardMode] = useState<RankBoardMode>('season');
+  const [ledgerEventsOpen, setLedgerEventsOpen] = useState(false);
 
   const [selectedMember, setSelectedMember] = useState<PublicLeaderboardEntry | null>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [switchOpen, setSwitchOpen] = useState(false);
   const [pastSeasonsOpen, setPastSeasonsOpen] = useState(false);
+  const [fairPlayWarnings, setFairPlayWarnings] = useState<FairPlayWarning[]>([]);
+  const [followBusyId, setFollowBusyId] = useState<string | null>(null);
+  const [compareState, setCompareState] = useState<{
+    self: PublicLeaderboardEntry | null;
+    rival: PublicLeaderboardEntry | null;
+    comparison: CompareSummary | null;
+    loading: boolean;
+    error: string | null;
+  }>({
+    self: null,
+    rival: null,
+    comparison: null,
+    loading: false,
+    error: null,
+  });
 
   // Edit profile modal state
   const [editName, setEditName] = useState(profile.name || '');
@@ -192,6 +238,9 @@ export function LeaderboardView({
       setMembers(res.members);
       setStats(res.stats);
       setSelfServerLibraryId(res.selfLibraryId);
+      setSelfXpSummary(res.selfXpSummary ?? null);
+      if (res.seasonCountdown) setSeasonCountdown(res.seasonCountdown);
+      if (res.xpFormula) setXpFormula(res.xpFormula);
     }
     setLoading(false);
   }, []);
@@ -206,22 +255,95 @@ export function LeaderboardView({
     }
   }, [switchOpen, editOpen]);
 
+  const selfAuthoritativeSeasonXp = selfXpSummary
+    ? selfXpSummary.seasonXp
+    : selfServerLibraryId
+      ? (members.find((m) => m.libraryId === selfServerLibraryId)?.xp ?? 0)
+      : score.totalXp;
+  const selfAuthoritativeLegacyXp = selfXpSummary
+    ? selfXpSummary.legacyXp
+    : selfServerLibraryId
+      ? (members.find((m) => m.libraryId === selfServerLibraryId)?.allTimeXp ?? selfAuthoritativeSeasonXp)
+      : score.totalXp;
+  const selfLegacyLevel = useMemo(
+    () => computeLegacyLevel(selfAuthoritativeLegacyXp),
+    [selfAuthoritativeLegacyXp],
+  );
+  const dailyCapPct = selfXpSummary
+    ? Math.min(100, Math.round((selfXpSummary.todayXp / Math.max(1, selfXpSummary.dailyCap)) * 100))
+    : 0;
+
   const effectiveThresholds = useMemo(() => {
     if (stats?.dynamicThresholds) return stats.dynamicThresholds;
     const xps = members.map((m) => m.xp);
-    if (!selfServerLibraryId) xps.push(score.totalXp);
+    if (!selfServerLibraryId) xps.push(selfAuthoritativeSeasonXp);
     return computeDynamicBatchThresholds(xps);
-  }, [stats?.dynamicThresholds, members, selfServerLibraryId, score.totalXp]);
+  }, [stats?.dynamicThresholds, members, selfServerLibraryId, selfAuthoritativeSeasonXp]);
 
   const selfBatch = useMemo(
-    () => resolveBatchForXp(score.totalXp, effectiveThresholds),
-    [score.totalXp, effectiveThresholds],
+    () => resolveBatchForXp(selfAuthoritativeSeasonXp, effectiveThresholds),
+    [selfAuthoritativeSeasonXp, effectiveThresholds],
   );
   const selfNextProgress = useMemo(
-    () => getNextBatchTier(score.totalXp, effectiveThresholds),
-    [score.totalXp, effectiveThresholds],
+    () => getNextBatchTier(selfAuthoritativeSeasonXp, effectiveThresholds),
+    [selfAuthoritativeSeasonXp, effectiveThresholds],
   );
   const pastSeasons = stats?.pastSeasons ?? [];
+  const currentSeasonNumber = stats?.season?.number ?? selfXpSummary?.seasonNumber ?? 1;
+  const currentSeasonLabel = stats?.season?.label ?? `Season ${currentSeasonNumber}`;
+
+  // Phase 11: Real Season Rollover & Tier-Up Ceremony (persisted locally so it never nags)
+  const [ceremony, setCeremony] = useState<CeremonyNotice | null>(null);
+  useEffect(() => {
+    if (loading || typeof window === 'undefined') return;
+    const key = 'task_library_seen_ceremony_v1';
+    try {
+      const raw = window.localStorage.getItem(key);
+      const parsed = raw
+        ? (JSON.parse(raw) as { season?: number; tier?: BatchId; dismissed?: string[] })
+        : {};
+      const notice = getCeremonyNotice({
+        seasonNumber: currentSeasonNumber,
+        seasonLabel: currentSeasonLabel,
+        tierId: selfBatch.id,
+        tierTitle: selfBatch.title,
+        lastSeenSeason: typeof parsed.season === 'number' ? parsed.season : null,
+        lastSeenTier: parsed.tier ?? null,
+      });
+      if (notice && !(parsed.dismissed ?? []).includes(notice.key)) {
+        setCeremony(notice);
+      } else if (!raw) {
+        window.localStorage.setItem(
+          key,
+          JSON.stringify({ season: currentSeasonNumber, tier: selfBatch.id, dismissed: [] }),
+        );
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [loading, currentSeasonNumber, currentSeasonLabel, selfBatch.id, selfBatch.title]);
+
+  const dismissCeremony = () => {
+    if (ceremony && typeof window !== 'undefined') {
+      try {
+        const key = 'task_library_seen_ceremony_v1';
+        const raw = window.localStorage.getItem(key);
+        const parsed = raw ? (JSON.parse(raw) as { dismissed?: string[] }) : {};
+        const nextDismissed = Array.from(new Set([...(parsed.dismissed ?? []), ceremony.key]));
+        window.localStorage.setItem(
+          key,
+          JSON.stringify({
+            season: currentSeasonNumber,
+            tier: selfBatch.id,
+            dismissed: nextDismissed.slice(-20),
+          }),
+        );
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    setCeremony(null);
+  };
 
   // Build local self entry so leaderboard ALWAYS feels alive and rewarding offline or before others join
   const selfFallbackEntry: PublicLeaderboardEntry = useMemo(
@@ -234,6 +356,9 @@ export function LeaderboardView({
       avatarAccent: profile.avatarAccent || 'emerald',
       saturnAvatar,
       xp: score.totalXp,
+      allTimeXp: score.totalXp,
+      weeklyXp: 0,
+      legacyLevel: selfLegacyLevel.level,
       batchId: selfBatch.id,
       batchRoman: selfBatch.roman,
       batchTitle: selfBatch.title,
@@ -253,6 +378,7 @@ export function LeaderboardView({
       profile,
       saturnAvatar,
       score.totalXp,
+      selfLegacyLevel.level,
       selfBatch,
       tasksCompleted,
       focusMinutes,
@@ -269,7 +395,8 @@ export function LeaderboardView({
       ? members.map((m) =>
           m.libraryId === selfServerLibraryId
             ? (() => {
-                const nextXp = Math.max(m.xp, score.totalXp);
+                // Keep server XP authoritative so a season reset is never masked by stale local XP.
+                const nextXp = m.xp;
                 const resolved = resolveBatchForXp(nextXp, effectiveThresholds);
                 return {
                   ...m,
@@ -284,20 +411,107 @@ export function LeaderboardView({
         )
       : [...members, selfFallbackEntry];
 
-    combined.sort((a, b) => {
-      if (b.xp !== a.xp) return b.xp - a.xp;
-      if (b.activeStreak !== a.activeStreak) return b.activeStreak - a.activeStreak;
-      return a.name.localeCompare(b.name);
-    });
-    return combined.map((entry, idx) => ({ ...entry, rank: idx + 1 }));
-  }, [members, selfServerLibraryId, selfFallbackEntry, score.totalXp, effectiveThresholds]);
+    return sortEntriesForBoard(combined, boardMode);
+  }, [members, selfServerLibraryId, selfFallbackEntry, effectiveThresholds, boardMode]);
 
   const selfEntry = rankedEntries.find((e) => e.isSelf) ?? selfFallbackEntry;
   const podiumEntries = rankedEntries.slice(0, 3);
+  const followingTotal = useMemo(
+    () => rankedEntries.filter((e) => e.isFollowing).length,
+    [rankedEntries],
+  );
   const filteredEntries = useMemo(() => {
-    if (batchFilter === 'all') return rankedEntries;
-    return rankedEntries.filter((e) => e.batchId === batchFilter);
-  }, [rankedEntries, batchFilter]);
+    let base = rankedEntries;
+    if (rosterScope === 'following') {
+      base = base.filter((e) => e.isFollowing);
+    }
+    if (batchFilter !== 'all') {
+      base = base.filter((e) => e.batchId === batchFilter);
+    }
+    return base;
+  }, [rankedEntries, rosterScope, batchFilter]);
+
+  const handleToggleFollow = useCallback(
+    async (targetLibraryId: string) => {
+      if (!selfServerLibraryId) {
+        onNotify('Join the board first', 'Sync your Library ID to follow rivals.', 'amber');
+        return;
+      }
+      setFollowBusyId(targetLibraryId);
+      try {
+        const res = await toggleFollowMember(targetLibraryId);
+        if (!res.ok) {
+          if (res.warning) {
+            setFairPlayWarnings([res.warning]);
+          } else {
+            onNotify('Could not update rival', res.error, 'amber');
+          }
+          return;
+        }
+        setMembers((prev) =>
+          prev.map((m) =>
+            m.libraryId === targetLibraryId
+              ? { ...m, isFollowing: res.following, followersCount: res.followersCount }
+              : m,
+          ),
+        );
+        setSelectedMember((prev) =>
+          prev && prev.libraryId === targetLibraryId
+            ? { ...prev, isFollowing: res.following, followersCount: res.followersCount }
+            : prev,
+        );
+        setCompareState((prev) =>
+          prev.rival && prev.rival.libraryId === targetLibraryId
+            ? {
+                ...prev,
+                rival: {
+                  ...prev.rival,
+                  isFollowing: res.following,
+                  followersCount: res.followersCount,
+                },
+              }
+            : prev,
+        );
+        onNotify(
+          res.following ? 'Added to Rivals' : 'Removed from Rivals',
+          res.following ? 'Track and compare progress anytime.' : 'Removed from your Following list.',
+          'emerald',
+        );
+      } finally {
+        setFollowBusyId(null);
+      }
+    },
+    [selfServerLibraryId, onNotify],
+  );
+
+  const handleOpenCompare = useCallback(
+    async (targetLibraryId: string) => {
+      if (!selfServerLibraryId) {
+        onNotify('Join the board first', 'Sync your Library ID to compare stats.', 'amber');
+        return;
+      }
+      setCompareState({ self: null, rival: null, comparison: null, loading: true, error: null });
+      const res = await fetchCompareMembers(targetLibraryId);
+      if (!res.ok) {
+        setCompareState({
+          self: null,
+          rival: null,
+          comparison: null,
+          loading: false,
+          error: res.error,
+        });
+        return;
+      }
+      setCompareState({
+        self: res.self,
+        rival: res.rival,
+        comparison: res.comparison,
+        loading: false,
+        error: null,
+      });
+    },
+    [selfServerLibraryId, onNotify],
+  );
 
   const handleCopyId = async () => {
     try {
@@ -365,7 +579,10 @@ export function LeaderboardView({
               saturnAvatar,
             });
             if (reg.ok) {
-              await updateLeaderboardProfile(basePayload);
+              const upd = await updateLeaderboardProfile(basePayload);
+              if (upd.ok && upd.warnings && upd.warnings.length > 0) {
+                setFairPlayWarnings(upd.warnings);
+              }
               onNotify('Profile synced!', `Ranked #${reg.member.rank} · ${score.batch.title}`, 'emerald');
               await loadBoard();
               return;
@@ -375,6 +592,9 @@ export function LeaderboardView({
           }
           onNotify(res.offline ? 'Offline mode' : 'Sync paused', res.error, res.offline ? 'indigo' : 'amber');
           return;
+        }
+        if (res.warnings && res.warnings.length > 0) {
+          setFairPlayWarnings(res.warnings);
         }
         onNotify('Score synced!', `Rank #${res.member.rank} · ${res.member.xp.toLocaleString()} XP`, 'emerald');
         await loadBoard();
@@ -509,6 +729,9 @@ export function LeaderboardView({
               });
             });
         if (reg.ok) {
+          if ('warnings' in reg && reg.warnings && reg.warnings.length > 0) {
+            setFairPlayWarnings(reg.warnings);
+          }
           await loadBoard();
           onNotify('Profile updated & synced', `Ranked #${reg.member.rank} · ${reg.member.batchTitle}`, 'emerald');
         } else if (!reg.offline && ('code' in reg && reg.code === 'NAME_TAKEN')) {
@@ -560,6 +783,26 @@ export function LeaderboardView({
 
   return (
     <div data-testid="leaderboard-view" className="flex flex-col gap-5 pb-4">
+      {/* Universes transition note — Ranks stay active until Phase 5 launches Universes */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#BFAD85]/45 dark:border-[#D9B568]/20 bg-[#F4EFE4] dark:bg-[#161920] px-4 py-2.5">
+        <div className="min-w-0">
+          <p className="text-[12.5px] font-semibold text-[#1C261F] dark:text-[#F4ECE0]">
+            Universes &amp; Constellation Ranks
+          </p>
+          <p className="text-[11.5px] text-[#5E5144] dark:text-[#A99F92]">
+            The old Feed and Saved section have been removed. Universes (communities) arrive in a future update — live rankings stay active here.
+          </p>
+        </div>
+        <button
+          type="button"
+          data-testid="ranks-open-own-profile-btn"
+          onClick={() => setEditOpen(true)}
+          className="text-[12.5px] font-semibold text-[#1D4A2E] dark:text-[#D9B568] hover:underline cursor-pointer whitespace-nowrap"
+        >
+          Edit Card
+        </button>
+      </div>
+
       {/* COSMIC SATURN SPACE STAGE */}
       <section className="saturn-space-stage text-[#F8F3E8] p-5 sm:p-7 lg:p-8">
         {/* Twinkling Pure-CSS Starfield */}
@@ -619,7 +862,13 @@ export function LeaderboardView({
             <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono uppercase tracking-[0.18em] text-[#F5CE6B]">
               <span className="inline-flex items-center gap-1.5">
                 <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{stats?.season?.label || 'Hall of Orbits · Batches I–VII'}</span>
+                <span>{stats?.season?.label || 'Constellation Ranks · Batches I–VII'}</span>
+              </span>
+              <span
+                data-testid="season-countdown-badge"
+                className="px-2 py-0.5 rounded-md bg-white/10 border border-white/20 text-[#EFE8DA] text-[10px] tracking-[0.1em]"
+              >
+                {seasonCountdown.label}
               </span>
               {effectiveThresholds.isScaled && (
                 <span
@@ -637,10 +886,10 @@ export function LeaderboardView({
               )}
             </div>
             <h1 className="font-display text-[30px] sm:text-[38px] font-semibold leading-[1.06] tracking-tight text-white">
-              Library <span className="italic text-[#F5CE6B] font-medium">Leaderboard</span>
+              Constellation <span className="italic text-[#F5CE6B] font-medium">Ranks</span>
             </h1>
             <p className="text-[13.5px] text-[#D7D2C6] max-w-xl">
-              Every unique Library ID climbs from Learner through Batches VII to I (Noble). Thresholds scale automatically with the community so top batches stay rare.
+              Fair, consistency-first standings: every account earns up to {xpFormula.dailyCapXp} XP/day in the append-only ledger. Monthly seasons reset ranks; Legacy Level never resets.
             </p>
           </div>
 
@@ -763,9 +1012,16 @@ export function LeaderboardView({
                   </span>
 
                   <p className="mt-3 font-mono text-[22px] font-bold text-[#FFE7A3] leading-none tabular-nums">
-                    {entry.xp.toLocaleString()}
-                    <span className="text-[11px] text-white/65 font-semibold ml-1">XP</span>
+                    {getBoardMetricXp(entry, boardMode).toLocaleString()}
+                    <span className="text-[11px] text-white/65 font-semibold ml-1">
+                      {boardMode === 'weekly' ? '7d XP' : boardMode === 'legacy' ? 'Legacy XP' : 'XP'}
+                    </span>
                   </p>
+                  {boardMode === 'legacy' && (
+                    <p className="mt-1 font-mono text-[10.5px] text-[#D9BEFF]">
+                      Lv.{entry.legacyLevel ?? computeLegacyLevel(entry.allTimeXp ?? entry.xp).level}
+                    </p>
+                  )}
 
                   {entry.winningMomentImage && isSafeWinningImageDataUrl(entry.winningMomentImage) && (
                     <div className="mt-3 w-full h-16 rounded-xl overflow-hidden border border-white/15">
@@ -824,9 +1080,9 @@ export function LeaderboardView({
 
                 {/* Progress Bar to Next Batch */}
                 <div className="mt-2 max-w-md">
-                  <div className="flex items-center justify-between text-[11px] font-mono text-[#D7D2C6] mb-1">
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] font-mono text-[#D7D2C6] mb-1">
                     <span>
-                      Rank #{selfEntry.rank} · {score.totalXp.toLocaleString()} XP
+                      Rank #{selfEntry.rank} · {selfAuthoritativeSeasonXp.toLocaleString()} Season XP
                     </span>
                     <span>
                       {selfNextProgress.next
@@ -843,6 +1099,23 @@ export function LeaderboardView({
                       }}
                     />
                   </div>
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-white/70">
+                    <span data-testid="legacy-level-label">
+                      Legacy Lv.{selfLegacyLevel.level} ({selfLegacyLevel.title}) · {selfAuthoritativeLegacyXp.toLocaleString()} all-time XP
+                    </span>
+                    <span>
+                      {selfLegacyLevel.remainingXp.toLocaleString()} XP to Lv.{selfLegacyLevel.level + 1}
+                    </span>
+                  </div>
+                  <div className="h-1.5 mt-1 rounded-full bg-white/10 overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-all duration-500"
+                      style={{
+                        width: `${selfLegacyLevel.progressPct}%`,
+                        background: 'linear-gradient(90deg, #B695F5 0%, #63CBE3 100%)',
+                      }}
+                    />
+                  </div>
                 </div>
               </div>
             </div>
@@ -852,46 +1125,100 @@ export function LeaderboardView({
                 type="button"
                 data-testid="edit-leaderboard-profile-btn"
                 onClick={openEditModal}
-                className="h-9 px-3.5 rounded-xl bg-white/14 hover:bg-white/22 border border-white/22 text-[12.5px] font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[44px] px-3.5 rounded-xl bg-white/14 hover:bg-white/22 border border-white/22 text-[12.5px] font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
                 <Camera className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Edit Profile &amp; Photo</span>
               </button>
-              <button
-                type="button"
-                data-testid="offline-switch-btn"
-                onClick={() => setSwitchOpen(true)}
-                className="h-9 px-3 rounded-xl bg-white/8 hover:bg-white/16 border border-white/15 text-[12px] font-semibold text-[#E5E0D5] inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Offline ID</span>
-              </button>
             </div>
           </div>
 
-          {/* Transparent Score Formula Pills */}
-          <div className="mt-4 pt-3.5 border-t border-white/12 grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11.5px]">
+          {/* Daily 160 XP Cap Meter */}
+          <div className="mt-4 pt-3.5 border-t border-white/12 flex flex-col gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] font-mono">
+              <span className="text-[#FFE7A3] font-semibold" data-testid="daily-xp-cap-label">
+                {selfXpSummary
+                  ? `Today's Ledger: ${selfXpSummary.todayXp} / ${selfXpSummary.dailyCap} XP`
+                  : `Daily Ledger Cap: ${xpFormula.dailyCapXp} XP/day`}
+              </span>
+              <span className="text-white/65">
+                {selfXpSummary
+                  ? selfXpSummary.remainingToday > 0
+                    ? `${selfXpSummary.remainingToday} XP remaining today (UTC)`
+                    : 'Daily cap reached — streak & Legacy resume tomorrow'
+                  : 'Sign in with your Library ID to track verified daily XP'}
+              </span>
+            </div>
+            {selfXpSummary && (
+              <div className="h-2 rounded-full bg-white/12 overflow-hidden">
+                <div
+                  className="h-full rounded-full transition-all duration-500"
+                  style={{
+                    width: `${dailyCapPct}%`,
+                    background:
+                      selfXpSummary.remainingToday === 0
+                        ? 'linear-gradient(90deg, #F5CE6B 0%, #E08B67 100%)'
+                        : 'linear-gradient(90deg, #60D192 0%, #63CBE3 100%)',
+                  }}
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Verified Server-Authoritative XP Formula Pills */}
+          <div className="mt-3 grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11.5px]">
             <div className="rounded-xl bg-black/22 px-3 py-2">
-              <span className="block text-[10px] uppercase tracking-wider text-white/55">Core Goals</span>
-              <span className="font-mono font-bold text-[#F5CE6B]">+{score.coreTaskXp} XP</span>
+              <span className="block text-[10px] uppercase tracking-wider text-white/55">Task Done</span>
+              <span className="font-mono font-bold text-[#7CE0A6]">+{xpFormula.taskCompletedXp} XP</span>
             </div>
             <div className="rounded-xl bg-black/22 px-3 py-2">
-              <span className="block text-[10px] uppercase tracking-wider text-white/55">Tasks</span>
-              <span className="font-mono font-bold text-[#7CE0A6]">+{score.taskXp} XP</span>
+              <span className="block text-[10px] uppercase tracking-wider text-white/55">Goal Done</span>
+              <span className="font-mono font-bold text-[#F5CE6B]">+{xpFormula.goalCompletedXp} XP</span>
             </div>
             <div className="rounded-xl bg-black/22 px-3 py-2">
               <span className="block text-[10px] uppercase tracking-wider text-white/55">Focus</span>
-              <span className="font-mono font-bold text-[#9ED3FF]">+{score.focusXp} XP</span>
+              <span className="font-mono font-bold text-[#9ED3FF]">+1 XP / {xpFormula.focusMinutesPerXp}m</span>
             </div>
             <div className="rounded-xl bg-black/22 px-3 py-2">
-              <span className="block text-[10px] uppercase tracking-wider text-white/55">Streak ({activeStreak}d)</span>
-              <span className="font-mono font-bold text-[#FFBE9F]">+{score.streakXp} XP</span>
+              <span className="block text-[10px] uppercase tracking-wider text-white/55">Streak Day</span>
+              <span className="font-mono font-bold text-[#FFBE9F]">+{xpFormula.streakDayXp} XP</span>
             </div>
             <div className="col-span-2 sm:col-span-1 rounded-xl bg-black/22 px-3 py-2">
-              <span className="block text-[10px] uppercase tracking-wider text-white/55">Consistency</span>
-              <span className="font-mono font-bold text-[#D9BEFF]">+{score.consistencyXp} XP</span>
+              <span className="block text-[10px] uppercase tracking-wider text-white/55">Daily Cap</span>
+              <span className="font-mono font-bold text-[#D9BEFF]">{xpFormula.dailyCapXp} XP/day</span>
             </div>
           </div>
+
+          {selfXpSummary && selfXpSummary.recentEvents.length > 0 && (
+            <div className="mt-3 pt-2.5 border-t border-white/10">
+              <button
+                type="button"
+                data-testid="recent-ledger-toggle"
+                onClick={() => setLedgerEventsOpen((v) => !v)}
+                className="w-full min-h-[36px] flex items-center justify-between text-[12px] font-semibold text-[#F5CE6B] cursor-pointer"
+              >
+                <span>Recent XP Ledger Entries ({selfXpSummary.recentEvents.length})</span>
+                <span className="font-mono text-[11px] opacity-75">{ledgerEventsOpen ? 'Hide' : 'Show'}</span>
+              </button>
+              {ledgerEventsOpen && (
+                <div className="mt-2 flex flex-col gap-1.5 max-h-48 overflow-y-auto pr-1">
+                  {selfXpSummary.recentEvents.slice(0, 10).map((ev) => (
+                    <div
+                      key={ev.eventId}
+                      className="flex items-center justify-between gap-2 rounded-lg bg-black/20 px-3 py-1.5 text-[11.5px] font-mono"
+                    >
+                      <span className="text-white/80 truncate">
+                        {ev.kind.replace(/_/g, ' ')} · {ev.dayIso}
+                      </span>
+                      <span className={ev.xpDelta >= 0 ? 'text-[#7CE0A6] font-bold shrink-0' : 'text-[#F08A7B] font-bold shrink-0'}>
+                        {ev.xpDelta >= 0 ? `+${ev.xpDelta}` : ev.xpDelta} XP
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </section>
 
@@ -900,10 +1227,10 @@ export function LeaderboardView({
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
           <div>
             <h2 className="font-display text-[20px] font-semibold text-[#1C261F] dark:text-[#F4ECE0] leading-tight">
-              Batch Hierarchy (I–VII)
+              Constellation Ranks (Batches I–VII)
             </h2>
             <p className="text-[12px] text-[#6E6050] dark:text-[#9A8F82]">
-              Filter explorers by tier — {stats?.totalMembers ?? rankedEntries.length} total on the board
+              Season XP sets your tier · Legacy Level never resets · {stats?.totalMembers ?? rankedEntries.length} total on the board
             </p>
           </div>
           {batchFilter !== 'all' && (
@@ -965,7 +1292,7 @@ export function LeaderboardView({
               onClick={() => setPastSeasonsOpen((v) => !v)}
               className="w-full flex items-center justify-between text-left text-[12.5px] font-semibold text-[#1D4A2E] dark:text-[#F5CE6B] cursor-pointer"
             >
-              <span>Past Season Champions ({pastSeasons.length})</span>
+              <span>Hall of Constellations — Past Seasons ({pastSeasons.length})</span>
               <span className="font-mono text-[11px] opacity-75">{pastSeasonsOpen ? 'Hide' : 'Show'}</span>
             </button>
             {pastSeasonsOpen && (
@@ -1007,22 +1334,93 @@ export function LeaderboardView({
 
       {/* RANKED GLASSMORPHIC PROFILE CARDS */}
       <section className="saturn-space-stage p-4 sm:p-6">
-        <div className="relative z-10 flex items-center justify-between gap-2 mb-4">
-          <h2 className="font-display text-[22px] font-semibold text-white">
-            {batchFilter === 'all'
-              ? 'All Explorers'
-              : BATCH_TIERS.find((b) => b.id === batchFilter)?.title ?? 'Filtered'}
-          </h2>
-          <span className="font-mono text-[11px] text-white/65">
+        <div className="relative z-10 flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 className="font-display text-[22px] font-semibold text-white">
+              {rosterScope === 'following'
+                ? 'Following & Rivals'
+                : batchFilter === 'all'
+                  ? 'All Explorers'
+                  : BATCH_TIERS.find((b) => b.id === batchFilter)?.title ?? 'Filtered'}
+            </h2>
+            <div
+              role="tablist"
+              aria-label="Rank board mode"
+              className="inline-flex p-0.5 rounded-xl bg-white/10 border border-white/15"
+            >
+              {(
+                [
+                  { id: 'season', label: 'Season' },
+                  { id: 'weekly', label: 'Weekly' },
+                  { id: 'legacy', label: 'Legacy' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  data-testid={`board-mode-${tab.id}`}
+                  aria-selected={boardMode === tab.id}
+                  onClick={() => setBoardMode(tab.id)}
+                  className={`min-h-[36px] px-3 rounded-lg text-[11.5px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                    boardMode === tab.id
+                      ? 'bg-[#60D192] text-[#0B1710]'
+                      : 'text-white/75 hover:text-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <div
+              role="tablist"
+              aria-label="Leaderboard view filter"
+              className="inline-flex p-0.5 rounded-xl bg-white/10 border border-white/15"
+            >
+              <button
+                type="button"
+                role="tab"
+                data-testid="leaderboard-filter-all"
+                aria-selected={rosterScope === 'all'}
+                onClick={() => setRosterScope('all')}
+                className={`min-h-[36px] px-3 rounded-lg text-[11.5px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                  rosterScope === 'all'
+                    ? 'bg-[#F5CE6B] text-[#171206]'
+                    : 'text-white/75 hover:text-white'
+                }`}
+              >
+                All
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="leaderboard-filter-following"
+                aria-selected={rosterScope === 'following'}
+                onClick={() => setRosterScope('following')}
+                className={`min-h-[36px] px-3 rounded-lg text-[11.5px] font-semibold cursor-pointer whitespace-nowrap transition-colors tabular-nums ${
+                  rosterScope === 'following'
+                    ? 'bg-[#F5CE6B] text-[#171206]'
+                    : 'text-white/75 hover:text-white'
+                }`}
+              >
+                Following{followingTotal > 0 ? ` (${followingTotal})` : ''}
+              </button>
+            </div>
+          </div>
+          <span className="font-mono text-[11px] text-white/65 tabular-nums">
             {filteredEntries.length} {filteredEntries.length === 1 ? 'profile' : 'profiles'}
           </span>
         </div>
 
         {filteredEntries.length === 0 ? (
           <div className="relative z-10 saturn-glass-card rounded-2xl p-8 text-center">
-            <p className="font-display text-[19px] text-white font-semibold">No one in this batch yet</p>
+            <p className="font-display text-[19px] text-white font-semibold">
+              {rosterScope === 'following' ? 'No rivals followed yet' : 'No one in this batch yet'}
+            </p>
             <p className="text-[13px] text-white/65 mt-1">
-              Keep ticking core tasks and focusing with Saturn to claim this tier first.
+              {rosterScope === 'following'
+                ? 'Switch to All and tap Follow on any explorer to track and compare progress.'
+                : 'Keep ticking core tasks and focusing with Saturn to claim this tier first.'}
             </p>
           </div>
         ) : (
@@ -1030,96 +1428,149 @@ export function LeaderboardView({
             {filteredEntries.map((member) => {
               const isChamp = member.rank === 1;
               const batch = resolveBatchForXp(member.xp, effectiveThresholds);
+              const isBusyFollow = followBusyId === member.libraryId;
               return (
-                <button
+                <article
                   key={member.libraryId}
-                  type="button"
                   data-testid="leaderboard-member-card"
-                  onClick={() => setSelectedMember(member)}
-                  className={`text-left rounded-2xl p-4 flex flex-col gap-3 cursor-pointer transition-transform hover:-translate-y-0.5 ${
+                  className={`text-left rounded-2xl p-4 flex flex-col justify-between gap-3 h-full transition-transform hover:-translate-y-0.5 ${
                     isChamp ? 'saturn-glass-card-champion' : 'saturn-glass-card'
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="relative shrink-0">
-                        {isChamp && (
-                          <CrownBadge className="absolute -top-4 left-1/2 -translate-x-1/2 w-7 h-5 z-10" />
-                        )}
-                        <SaturnAvatar
-                          size="sm"
-                          avatarVariant={member.saturnAvatar}
-                          ambientGlow={isChamp}
-                          liteEffects={liteEffects}
-                        />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="font-display text-[17px] font-semibold text-white leading-tight truncate">
-                          {member.name}
-                          {member.isSelf && (
-                            <span className="ml-1.5 text-[10px] font-mono uppercase text-[#7CE0A6]">
-                              You
-                            </span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedMember(member)}
+                    className="text-left flex flex-col gap-3 flex-1 cursor-pointer w-full"
+                  >
+                    <div className="flex items-start justify-between gap-2 w-full">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="relative shrink-0">
+                          {isChamp && (
+                            <CrownBadge className="absolute -top-4 left-1/2 -translate-x-1/2 w-7 h-5 z-10" />
                           )}
-                        </p>
-                        <p className="font-mono text-[10.5px] text-white/60">{member.libraryId}</p>
-                      </div>
-                    </div>
-
-                    <span
-                      className={`shrink-0 font-mono text-[12px] font-bold px-2 py-0.5 rounded-lg ${
-                        isChamp
-                          ? 'bg-[#F5CE6B] text-[#171206]'
-                          : 'bg-white/12 text-white'
-                      }`}
-                    >
-                      #{member.rank}
-                    </span>
-                  </div>
-
-                  {member.winningMomentImage && isSafeWinningImageDataUrl(member.winningMomentImage) && (
-                    <div className="relative h-28 w-full rounded-xl overflow-hidden border border-white/15">
-                      <img
-                        src={member.winningMomentImage}
-                        alt={member.winningMomentCaption || `${member.name}'s winning moment`}
-                        className="w-full h-full object-cover"
-                      />
-                      {member.winningMomentCaption && (
-                        <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/40 to-transparent px-2.5 py-1.5">
-                          <p className="text-[11px] text-white truncate">{member.winningMomentCaption}</p>
+                          <SaturnAvatar
+                            size="sm"
+                            avatarVariant={member.saturnAvatar}
+                            ambientGlow={isChamp}
+                            liteEffects={liteEffects}
+                          />
                         </div>
-                      )}
+                        <div className="min-w-0">
+                          <p className="font-display text-[17px] font-semibold text-white leading-tight truncate">
+                            {member.name}
+                            {member.isSelf && (
+                              <span className="ml-1.5 text-[10px] font-mono uppercase text-[#7CE0A6]">
+                                You
+                              </span>
+                            )}
+                          </p>
+                          <p className="font-mono text-[10.5px] text-white/60">
+                            {member.libraryId}
+                            {member.followsYou ? ' · Follows you' : ''}
+                          </p>
+                        </div>
+                      </div>
+
+                      <span
+                        className={`shrink-0 font-mono text-[12px] font-bold px-2 py-0.5 rounded-lg ${
+                          isChamp
+                            ? 'bg-[#F5CE6B] text-[#171206]'
+                            : 'bg-white/12 text-white'
+                        }`}
+                      >
+                        #{member.rank}
+                      </span>
+                    </div>
+
+                    {member.winningMomentImage && isSafeWinningImageDataUrl(member.winningMomentImage) && (
+                      <div className="relative h-28 w-full rounded-xl overflow-hidden border border-white/15">
+                        <img
+                          src={member.winningMomentImage}
+                          alt={member.winningMomentCaption || `${member.name}'s winning moment`}
+                          className="w-full h-full object-cover"
+                        />
+                        {member.winningMomentCaption && (
+                          <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/40 to-transparent px-2.5 py-1.5">
+                            <p className="text-[11px] text-white truncate">{member.winningMomentCaption}</p>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {!member.winningMomentImage && member.bio && (
+                      <p className="text-[12px] text-[#DED8CA] line-clamp-2">{member.bio}</p>
+                    )}
+
+                    <div className="mt-auto flex items-center justify-between gap-2 pt-1 border-t border-white/12 w-full">
+                      <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-semibold border ${batch.ringClass}`}>
+                        {boardMode === 'legacy'
+                          ? `Legacy Lv.${member.legacyLevel ?? computeLegacyLevel(member.allTimeXp ?? member.xp).level}`
+                          : batch.batchNumber
+                            ? `Batch ${batch.roman} · ${batch.title}`
+                            : batch.title}
+                      </span>
+                      <span className="font-mono text-[14px] font-bold text-[#FFE7A3] tabular-nums">
+                        {getBoardMetricXp(member, boardMode).toLocaleString()}{' '}
+                        <span className="text-[10.5px] font-semibold text-white/65">
+                          {boardMode === 'weekly' ? '7d XP' : 'XP'}
+                        </span>
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5 text-[10.5px] font-mono text-white/75 w-full">
+                      <span className="inline-flex items-center gap-1 truncate">
+                        <CheckCircle2 className="w-3 h-3 text-[#7CE0A6] shrink-0" aria-hidden="true" />
+                        {member.tasksCompleted}
+                      </span>
+                      <span className="inline-flex items-center gap-1 truncate">
+                        <Timer className="w-3 h-3 text-[#9ED3FF] shrink-0" aria-hidden="true" />
+                        {member.focusMinutes}m
+                      </span>
+                      <span className="inline-flex items-center gap-1 truncate justify-end">
+                        <Flame className="w-3 h-3 text-[#FFBE9F] shrink-0" aria-hidden="true" />
+                        {member.activeStreak}d
+                      </span>
+                    </div>
+                  </button>
+
+                  {!member.isSelf && (
+                    <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/10 mt-auto">
+                      <button
+                        type="button"
+                        disabled={isBusyFollow}
+                        data-testid={`leaderboard-follow-${member.libraryId}`}
+                        onClick={() => void handleToggleFollow(member.libraryId)}
+                        className={`min-h-[34px] px-2.5 rounded-xl text-[11.5px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap transition-colors ${
+                          member.isFollowing
+                            ? 'bg-[#7CE0A6]/18 text-[#9EF0C0] border border-[#7CE0A6]/35 hover:bg-[#7CE0A6]/26'
+                            : 'bg-white/10 text-white border border-white/15 hover:bg-white/18'
+                        }`}
+                      >
+                        {member.isFollowing ? (
+                          <>
+                            <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Following</span>
+                          </>
+                        ) : (
+                          <>
+                            <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Follow</span>
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid={`leaderboard-compare-${member.libraryId}`}
+                        onClick={() => void handleOpenCompare(member.libraryId)}
+                        className="min-h-[34px] px-2.5 rounded-xl bg-white/8 hover:bg-white/16 border border-white/14 text-[11.5px] font-semibold text-[#F5CE6B] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+                      >
+                        <Scale className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Compare</span>
+                      </button>
                     </div>
                   )}
-
-                  {!member.winningMomentImage && member.bio && (
-                    <p className="text-[12px] text-[#DED8CA] line-clamp-2">{member.bio}</p>
-                  )}
-
-                  <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/12">
-                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-semibold border ${batch.ringClass}`}>
-                      {batch.batchNumber ? `Batch ${batch.roman} · ${batch.title}` : batch.title}
-                    </span>
-                    <span className="font-mono text-[14px] font-bold text-[#FFE7A3] tabular-nums">
-                      {member.xp.toLocaleString()} XP
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-3 gap-1.5 text-[10.5px] font-mono text-white/75">
-                    <span className="inline-flex items-center gap-1 truncate">
-                      <CheckCircle2 className="w-3 h-3 text-[#7CE0A6] shrink-0" aria-hidden="true" />
-                      {member.tasksCompleted}
-                    </span>
-                    <span className="inline-flex items-center gap-1 truncate">
-                      <Timer className="w-3 h-3 text-[#9ED3FF] shrink-0" aria-hidden="true" />
-                      {member.focusMinutes}m
-                    </span>
-                    <span className="inline-flex items-center gap-1 truncate justify-end">
-                      <Flame className="w-3 h-3 text-[#FFBE9F] shrink-0" aria-hidden="true" />
-                      {member.activeStreak}d
-                    </span>
-                  </div>
-                </button>
+                </article>
               );
             })}
           </div>
@@ -1232,6 +1683,46 @@ export function LeaderboardView({
                 <span className="text-[10px] text-white/60">Streak</span>
               </div>
             </div>
+
+            {!selectedMember.isSelf && (
+              <div className="mt-4 grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  disabled={followBusyId === selectedMember.libraryId}
+                  onClick={() => void handleToggleFollow(selectedMember.libraryId)}
+                  className={`min-h-[40px] px-3 rounded-xl text-[12.5px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 whitespace-nowrap ${
+                    selectedMember.isFollowing
+                      ? 'bg-[#7CE0A6]/18 text-[#9EF0C0] border border-[#7CE0A6]/35'
+                      : 'bg-white/14 text-white border border-white/20 hover:bg-white/22'
+                  }`}
+                >
+                  {selectedMember.isFollowing ? (
+                    <>
+                      <UserCheck className="w-4 h-4" aria-hidden="true" />
+                      <span>Following</span>
+                    </>
+                  ) : (
+                    <>
+                      <UserPlus className="w-4 h-4" aria-hidden="true" />
+                      <span>Follow Rival</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = selectedMember.libraryId;
+                    setSelectedMember(null);
+                    void handleOpenCompare(id);
+                  }}
+                  className="min-h-[40px] px-3 rounded-xl bg-[#F5CE6B] hover:bg-[#FFD97D] text-[#171206] text-[12.5px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Scale className="w-4 h-4" aria-hidden="true" />
+                  <span>Compare Stats</span>
+                </button>
+              </div>
+            )}
+
           </div>
         </div>,
         document.body
@@ -1552,6 +2043,58 @@ export function LeaderboardView({
         </div>,
         document.body
       )}
+
+      {ceremony && (
+        <div
+          role="status"
+          data-testid="ceremony-banner"
+          className="mb-4 rounded-2xl bg-[#1D4A2E] dark:bg-[#241E12] border border-[#F5CE6B]/45 px-4 py-3.5 text-[#FAF6EE] flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="min-w-0">
+            <p className="font-display text-[17px] font-semibold text-[#FFE7A3]">
+              {ceremony.title}
+            </p>
+            <p className="text-[12.5px] text-[#E8DFD1] mt-0.5">{ceremony.detail}</p>
+          </div>
+          <button
+            type="button"
+            onClick={dismissCeremony}
+            className="min-h-[38px] px-3.5 rounded-xl bg-[#F5CE6B] text-[#17110A] text-[12px] font-bold cursor-pointer shrink-0"
+          >
+            Celebrate
+          </button>
+        </div>
+      )}
+
+      <div className="mt-5">
+        <SeasonAtlasPanel
+          pastSeasons={pastSeasons}
+          currentSeasonNumber={currentSeasonNumber}
+          myLibraryId={selfServerLibraryId}
+          currentTasks={currentTasks}
+          onBorrowBook={onBorrowBook}
+          onNotify={onNotify}
+        />
+      </div>
+
+      <FairPlayWarningModal
+        warnings={fairPlayWarnings}
+        onClose={() => setFairPlayWarnings([])}
+      />
+
+      <CompareMembersModal
+        self={compareState.self}
+        rival={compareState.rival}
+        comparison={compareState.comparison}
+        loading={compareState.loading}
+        error={compareState.error}
+        followPending={compareState.rival ? followBusyId === compareState.rival.libraryId : false}
+        onToggleFollow={(id) => void handleToggleFollow(id)}
+        onClose={() =>
+          setCompareState({ self: null, rival: null, comparison: null, loading: false, error: null })
+        }
+      />
+
     </div>
   );
 }

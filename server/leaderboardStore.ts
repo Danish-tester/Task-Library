@@ -3,17 +3,24 @@ import fs from 'fs';
 import path from 'path';
 import { getDataDir } from './accessStore.ts';
 import {
+  computeCompareSummary,
   computeDynamicBatchThresholds,
   computeMonthlySeasonLabel,
+  FAIR_PLAY_LIMITS,
   generateLibraryId,
   isValidLibraryId,
+  MAX_FOLLOWING_RIVALS,
   normalizeUniqueName,
   resolveBatchForXp,
   sanitizeDisplayName,
   validatePasswordStrength,
   type ArchivedSeason,
   type BatchId,
+  type CompareSummary,
   type DynamicBatchThresholds,
+  type FairPlayFlagRecord,
+  type FairPlayWarning,
+  type GrowthSnapshot,
   type SeasonRecord,
 } from '../src/utils/leaderboard.ts';
 
@@ -38,7 +45,13 @@ export interface StoredLeaderboardMember {
   passwordSalt?: string;
   passwordHash?: string;
   sessionTokenHashes: string[];
-  tokenHash?: string; // legacy v1 field migration
+  tokenHash?: string; // legacy v1 migration
+  followingIds: string[];
+  growthHistory: GrowthSnapshot[];
+  lastScoreSyncAt?: string;
+  fairPlayFlags: FairPlayFlagRecord[];
+  failedLoginAttempts?: number;
+  lockedUntil?: string;
   createdAt: string;
   updatedAt: string;
   lastLoginAt?: string;
@@ -64,6 +77,11 @@ export interface PublicLeaderboardMember {
   winningMomentImage: string | null;
   updatedAt: string;
   isSelf?: boolean;
+  isFollowing?: boolean;
+  followsYou?: boolean;
+  followingCount: number;
+  followersCount: number;
+  fairPlayWarningCount: number;
 }
 
 export interface AdminMemberSummary extends PublicLeaderboardMember {
@@ -71,6 +89,7 @@ export interface AdminMemberSummary extends PublicLeaderboardMember {
   activeSessionsCount: number;
   createdAt: string;
   lastLoginAt: string;
+  fairPlayFlags: FairPlayFlagRecord[];
 }
 
 interface LeaderboardStoreData {
@@ -83,6 +102,10 @@ interface LeaderboardStoreData {
 const VALID_ACCENTS = new Set(['slate', 'walnut', 'emerald', 'brass', 'coral']);
 const VALID_AVATARS = new Set(['classic', 'astro', 'scholar', 'cozy']);
 const MAX_SESSIONS_PER_MEMBER = 8;
+const MAX_GROWTH_HISTORY = 30;
+const MAX_FAIR_PLAY_FLAGS = 20;
+const MAX_FAILED_LOGIN_ATTEMPTS = 5;
+const LOGIN_LOCKOUT_MS = 15 * 60 * 1000;
 
 function createDefaultSeason(number = 1, autoMonthlyReset = false): SeasonRecord {
   const { monthKey, monthTitle } = computeMonthlySeasonLabel();
@@ -133,6 +156,16 @@ function cleanInt(raw: unknown, min: number, max: number): number {
   return Math.max(min, Math.min(max, Math.round(raw)));
 }
 
+function utcDateIso(now = new Date()): string {
+  return now.toISOString().slice(0, 10);
+}
+
+function daysBetweenIso(fromIso: string, toMs = Date.now()): number {
+  const parsed = Date.parse(fromIso);
+  if (!Number.isFinite(parsed)) return 30;
+  return Math.max(0, Math.floor((toMs - parsed) / (24 * 60 * 60 * 1000)));
+}
+
 /**
  * Strictly validates raster base64 data URLs AND checks decoded magic bytes
  * so SVGs, HTML, or corrupted payloads can never be stored or rendered.
@@ -171,21 +204,70 @@ function normalizeStoredMember(raw: StoredLeaderboardMember): StoredLeaderboardM
   if (raw.tokenHash && !hashes.includes(raw.tokenHash)) {
     hashes.push(raw.tokenHash);
   }
+  const following = Array.isArray(raw.followingIds)
+    ? Array.from(new Set(raw.followingIds.filter((id) => isValidLibraryId(id) && id !== raw.libraryId))).slice(
+        0,
+        MAX_FOLLOWING_RIVALS,
+      )
+    : [];
+  const growthHistory = Array.isArray(raw.growthHistory)
+    ? raw.growthHistory
+        .filter((g) => g && typeof g.dateIso === 'string' && typeof g.xp === 'number')
+        .slice(-MAX_GROWTH_HISTORY)
+    : [];
+  const fairPlayFlags = Array.isArray(raw.fairPlayFlags)
+    ? raw.fairPlayFlags
+        .filter((f) => f && typeof f.code === 'string' && typeof f.title === 'string')
+        .slice(0, MAX_FAIR_PLAY_FLAGS)
+    : [];
+
   return {
     ...raw,
-    allTimeXp: typeof raw.allTimeXp === 'number' && Number.isFinite(raw.allTimeXp) ? Math.max(raw.allTimeXp, raw.xp) : raw.xp,
+    allTimeXp:
+      typeof raw.allTimeXp === 'number' && Number.isFinite(raw.allTimeXp)
+        ? Math.max(raw.allTimeXp, raw.xp)
+        : raw.xp,
     sessionTokenHashes: hashes.slice(-MAX_SESSIONS_PER_MEMBER),
+    followingIds: following,
+    growthHistory,
+    fairPlayFlags,
     lastLoginAt: raw.lastLoginAt || raw.updatedAt || raw.createdAt,
   };
+}
+
+function buildFollowerCounts(members: Record<string, StoredLeaderboardMember>): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const m of Object.values(members)) {
+    for (const targetId of m.followingIds) {
+      if (members[targetId] && targetId !== m.libraryId) {
+        counts.set(targetId, (counts.get(targetId) ?? 0) + 1);
+      }
+    }
+  }
+  return counts;
+}
+
+function recordFairPlayFlag(target: StoredLeaderboardMember, warning: FairPlayWarning, nowIso: string): void {
+  const flag: FairPlayFlagRecord = {
+    id: crypto.randomBytes(4).toString('hex'),
+    code: warning.code,
+    title: warning.title,
+    detail: warning.message,
+    at: nowIso,
+  };
+  target.fairPlayFlags = [flag, ...(target.fairPlayFlags ?? [])].slice(0, MAX_FAIR_PLAY_FLAGS);
 }
 
 function toPublicMember(
   m: StoredLeaderboardMember,
   rank: number,
   dynamic: DynamicBatchThresholds,
-  selfLibraryId?: string | null,
+  followerCounts: Map<string, number>,
+  selfMember?: StoredLeaderboardMember | null,
 ): PublicLeaderboardMember {
   const batch = resolveBatchForXp(m.xp, dynamic);
+  const selfId = selfMember?.libraryId ?? null;
+  const selfFollowing = selfMember ? new Set(selfMember.followingIds) : null;
   return {
     rank,
     libraryId: m.libraryId,
@@ -205,8 +287,32 @@ function toPublicMember(
     winningMomentCaption: m.winningMomentCaption,
     winningMomentImage: m.winningMomentImage,
     updatedAt: m.updatedAt,
-    ...(selfLibraryId && selfLibraryId === m.libraryId ? { isSelf: true } : {}),
+    followingCount: m.followingIds.length,
+    followersCount: followerCounts.get(m.libraryId) ?? 0,
+    fairPlayWarningCount: (m.fairPlayFlags ?? []).length,
+    ...(selfId && selfId === m.libraryId ? { isSelf: true } : {}),
+    ...(selfId && selfId !== m.libraryId && selfFollowing?.has(m.libraryId) ? { isFollowing: true } : {}),
+    ...(selfId && selfId !== m.libraryId && m.followingIds.includes(selfId) ? { followsYou: true } : {}),
   };
+}
+
+function upsertGrowthSnapshot(target: StoredLeaderboardMember, rank: number, dateIso: string): void {
+  const existingIdx = target.growthHistory.findIndex((g) => g.dateIso === dateIso);
+  const entry: GrowthSnapshot = {
+    dateIso,
+    xp: target.xp,
+    tasksCompleted: target.tasksCompleted,
+    focusMinutes: target.focusMinutes,
+    activeStreak: target.activeStreak,
+    rank,
+  };
+  if (existingIdx >= 0) {
+    target.growthHistory[existingIdx] = entry;
+  } else {
+    target.growthHistory = [...target.growthHistory, entry]
+      .sort((a, b) => a.dateIso.localeCompare(b.dateIso))
+      .slice(-MAX_GROWTH_HISTORY);
+  }
 }
 
 export class LeaderboardStore {
@@ -337,7 +443,6 @@ export class LeaderboardStore {
     };
     this.data.pastSeasons = [archived, ...this.data.pastSeasons].slice(0, 24);
 
-    // Reset current season XP while preserving permanent allTimeXp and user accounts/photos
     for (const m of Object.values(this.data.members)) {
       m.allTimeXp = Math.max(m.allTimeXp || 0, m.xp);
       m.xp = 0;
@@ -371,6 +476,32 @@ export class LeaderboardStore {
     this.data.season.autoMonthlyReset = Boolean(enabled);
     this.saveToDisk();
     return this.data.season;
+  }
+
+  public listMigrationRows(): Array<{ libraryId: string; xp: number; allTimeXp: number }> {
+    this.syncIfChanged();
+    return Object.values(this.data.members).map((m) => ({
+      libraryId: m.libraryId,
+      xp: m.xp,
+      allTimeXp: m.allTimeXp || m.xp,
+    }));
+  }
+
+  public applyLedgerXp(libraryId: string, seasonXp: number, legacyXp: number): void {
+    this.syncIfChanged();
+    const target = this.data.members[libraryId];
+    if (!target) return;
+    const safeSeason = Math.max(0, Math.trunc(seasonXp));
+    const safeLegacy = Math.max(safeSeason, Math.trunc(legacyXp));
+    const dynamic = this.computeCurrentThresholds();
+    const resolved = resolveBatchForXp(safeSeason, dynamic);
+    target.xp = safeSeason;
+    target.allTimeXp = safeLegacy;
+    target.batchId = resolved.id;
+    target.batchRoman = resolved.roman;
+    target.batchTitle = resolved.title;
+    target.updatedAt = new Date().toISOString();
+    this.saveToDisk();
   }
 
   public getStoreSizeBytes(): number {
@@ -431,7 +562,7 @@ export class LeaderboardStore {
         ok: false,
         status: 409,
         code: 'NAME_TAKEN',
-        error: `The name "${name}" is already claimed on The Library. Choose a unique name.`,
+        error: `The name "${name}" is already claimed on Task Library. Choose a unique name.`,
       };
     }
 
@@ -474,6 +605,11 @@ export class LeaderboardStore {
       passwordSalt,
       passwordHash,
       sessionTokenHashes: [hashToken(token)],
+      followingIds: [],
+      growthHistory: [
+        { dateIso: utcDateIso(), xp: 0, tasksCompleted: 0, focusMinutes: 0, activeStreak: 0, rank: Object.keys(this.data.members).length + 1 },
+      ],
+      fairPlayFlags: [],
       createdAt: nowIso,
       updatedAt: nowIso,
       lastLoginAt: nowIso,
@@ -482,11 +618,14 @@ export class LeaderboardStore {
     this.data.members[libraryId] = record;
     this.saveToDisk();
     const list = this.listPublic(libraryId);
+    const publicSelf = list.find((m) => m.libraryId === libraryId);
+    if (publicSelf) return { ok: true, member: publicSelf, token };
     const dynamic = this.computeCurrentThresholds();
-    const publicSelf =
-      list.find((m) => m.libraryId === libraryId) ??
-      toPublicMember(record, list.length, dynamic, libraryId);
-    return { ok: true, member: publicSelf, token };
+    return {
+      ok: true,
+      member: toPublicMember(record, list.length, dynamic, buildFollowerCounts(this.data.members), record),
+      token,
+    };
   }
 
   public loginAccount(
@@ -509,11 +648,39 @@ export class LeaderboardStore {
     if (!target || !target.passwordHash || !target.passwordSalt) {
       return { ok: false, status: 401, error: 'Incorrect name/ID or password.' };
     }
+    if (target.lockedUntil) {
+      const lockedUntilMs = Date.parse(target.lockedUntil);
+      if (Number.isFinite(lockedUntilMs) && lockedUntilMs > Date.now()) {
+        const minsLeft = Math.max(1, Math.ceil((lockedUntilMs - Date.now()) / 60_000));
+        return {
+          ok: false,
+          status: 429,
+          error: `Too many failed sign-in attempts. Please wait ${minsLeft} min and try again.`,
+        };
+      }
+      delete target.lockedUntil;
+      target.failedLoginAttempts = 0;
+    }
+
     const candidateHash = hashPasswordScrypt(trimmedPw, target.passwordSalt);
     if (!safeEqualHex(candidateHash, target.passwordHash)) {
+      const nextAttempts = (target.failedLoginAttempts ?? 0) + 1;
+      target.failedLoginAttempts = nextAttempts;
+      if (nextAttempts >= MAX_FAILED_LOGIN_ATTEMPTS) {
+        target.lockedUntil = new Date(Date.now() + LOGIN_LOCKOUT_MS).toISOString();
+        this.saveToDisk();
+        return {
+          ok: false,
+          status: 429,
+          error: 'Too many failed sign-in attempts. Please wait 15 minutes and try again.',
+        };
+      }
+      this.saveToDisk();
       return { ok: false, status: 401, error: 'Incorrect name/ID or password.' };
     }
 
+    target.failedLoginAttempts = 0;
+    delete target.lockedUntil;
     const token = crypto.randomBytes(32).toString('base64url');
     target.sessionTokenHashes = [...target.sessionTokenHashes, hashToken(token)].slice(
       -MAX_SESSIONS_PER_MEMBER,
@@ -522,18 +689,21 @@ export class LeaderboardStore {
     this.saveToDisk();
 
     const list = this.listPublic(target.libraryId);
+    const publicSelf = list.find((m) => m.libraryId === target.libraryId);
+    if (publicSelf) return { ok: true, member: publicSelf, token };
     const dynamic = this.computeCurrentThresholds();
-    const publicSelf =
-      list.find((m) => m.libraryId === target.libraryId) ??
-      toPublicMember(target, 1, dynamic, target.libraryId);
-    return { ok: true, member: publicSelf, token };
+    return {
+      ok: true,
+      member: toPublicMember(target, 1, dynamic, buildFollowerCounts(this.data.members), target),
+      token,
+    };
   }
 
   public changePassword(
     member: StoredLeaderboardMember,
     currentPassword: string,
     newPassword: string,
-  ): { ok: true } | { ok: false; status: number; error: string } {
+  ): { ok: true; token: string } | { ok: false; status: number; error: string } {
     this.syncIfChanged();
     const target = this.data.members[member.libraryId];
     if (!target) return { ok: false, status: 404, error: 'Account not found.' };
@@ -551,9 +721,15 @@ export class LeaderboardStore {
     const salt = crypto.randomBytes(16).toString('hex');
     target.passwordSalt = salt;
     target.passwordHash = hashPasswordScrypt(newPassword, salt);
+    // Revoke every other active session and legacy v1 tokenHash, issuing a fresh token for the caller.
+    const nextToken = crypto.randomBytes(32).toString('base64url');
+    target.sessionTokenHashes = [hashToken(nextToken)];
+    delete target.tokenHash;
+    target.failedLoginAttempts = 0;
+    delete target.lockedUntil;
     target.updatedAt = new Date().toISOString();
     this.saveToDisk();
-    return { ok: true };
+    return { ok: true, token: nextToken };
   }
 
   public adminResetPassword(
@@ -600,7 +776,7 @@ export class LeaderboardStore {
         ok: false,
         status: 409,
         code: 'NAME_TAKEN',
-        error: `The name "${name}" is already claimed on The Library. Choose a unique name.`,
+        error: `The name "${name}" is already claimed on Task Library. Choose a unique name.`,
       };
     }
 
@@ -635,6 +811,11 @@ export class LeaderboardStore {
       winningMomentCaption: '',
       winningMomentImage: null,
       sessionTokenHashes: [hashToken(token)],
+      followingIds: [],
+      growthHistory: [
+        { dateIso: utcDateIso(), xp: 0, tasksCompleted: 0, focusMinutes: 0, activeStreak: 0, rank: Object.keys(this.data.members).length + 1 },
+      ],
+      fairPlayFlags: [],
       createdAt: nowIso,
       updatedAt: nowIso,
       lastLoginAt: nowIso,
@@ -648,11 +829,14 @@ export class LeaderboardStore {
     this.saveToDisk();
 
     const ranked = this.listPublic(libraryId);
+    const publicSelf = ranked.find((m) => m.libraryId === libraryId);
+    if (publicSelf) return { ok: true, member: publicSelf, token };
     const dynamic = this.computeCurrentThresholds();
-    const publicSelf =
-      ranked.find((m) => m.libraryId === libraryId) ??
-      toPublicMember(record, ranked.length, dynamic, libraryId);
-    return { ok: true, member: publicSelf, token };
+    return {
+      ok: true,
+      member: toPublicMember(record, ranked.length, dynamic, buildFollowerCounts(this.data.members), record),
+      token,
+    };
   }
 
   public authenticateToken(rawToken: string | null | undefined): StoredLeaderboardMember | null {
@@ -697,12 +881,19 @@ export class LeaderboardStore {
       winningMomentCaption?: unknown;
       winningMomentImage?: unknown;
     },
-  ): { ok: true; member: PublicLeaderboardMember } | { ok: false; status: number; code?: string; error: string } {
+  ):
+    | { ok: true; member: PublicLeaderboardMember; warnings: FairPlayWarning[] }
+    | { ok: false; status: number; code?: string; error: string; warnings?: FairPlayWarning[] } {
     this.syncIfChanged();
     const target = this.data.members[member.libraryId];
     if (!target) {
       return { ok: false, status: 404, error: 'Profile not found.' };
     }
+
+    const warnings: FairPlayWarning[] = [];
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const todayIso = utcDateIso(now);
 
     if (typeof patch.name === 'string') {
       const nextName = sanitizeDisplayName(patch.name);
@@ -714,11 +905,19 @@ export class LeaderboardStore {
         (m) => m.canonicalName === nextCanonical && m.libraryId !== target.libraryId,
       );
       if (conflict) {
+        const w: FairPlayWarning = {
+          code: 'NAME_TAKEN',
+          title: 'Unique name already claimed',
+          message: `"${nextName}" belongs to another member. Pick a different name to protect everyone's identity.`,
+          rule: 'Unique Library Name Rule',
+          severity: 'blocked',
+        };
         return {
           ok: false,
           status: 409,
           code: 'NAME_TAKEN',
-          error: `The name "${nextName}" is already taken. Please pick another unique name.`,
+          error: w.message,
+          warnings: [w],
         };
       }
       target.name = nextName;
@@ -743,43 +942,328 @@ export class LeaderboardStore {
       } else {
         const validated = validateSafeImageDataUrl(patch.winningMomentImage);
         if (!validated) {
+          const w: FairPlayWarning = {
+            code: 'INVALID_IMAGE',
+            title: 'Unsupported photo format',
+            message: 'Winning moment photos must be valid JPG, PNG, or WebP files under 160 KB.',
+            rule: 'Safe Media Verification',
+            severity: 'blocked',
+          };
           return {
             ok: false,
             status: 400,
-            error: 'Winning moment image must be a valid JPG, PNG, or WebP under 160 KB.',
+            error: w.message,
+            warnings: [w],
           };
         }
         target.winningMomentImage = validated;
       }
     }
 
-    if (patch.xp !== undefined) {
-      target.xp = cleanInt(patch.xp, 0, 120_000);
-      target.allTimeXp = Math.max(target.allTimeXp || 0, target.xp);
+    const hasScorePatch =
+      patch.xp !== undefined ||
+      patch.tasksCompleted !== undefined ||
+      patch.focusMinutes !== undefined ||
+      patch.activeStreak !== undefined;
+
+    if (hasScorePatch) {
+      // 1. Cooldown check against rapid burst sync spam
+      const lastSyncMs = target.lastScoreSyncAt ? Date.parse(target.lastScoreSyncAt) : 0;
+      const requestedXp = patch.xp !== undefined ? cleanInt(patch.xp, 0, FAIR_PLAY_LIMITS.maxTotalXp) : target.xp;
+      const isXpIncrease = requestedXp > target.xp;
+
+      if (isXpIncrease && lastSyncMs > 0 && now.getTime() - lastSyncMs < FAIR_PLAY_LIMITS.minSyncCooldownMs) {
+        const waitSec = Math.max(
+          1,
+          Math.ceil((FAIR_PLAY_LIMITS.minSyncCooldownMs - (now.getTime() - lastSyncMs)) / 1000),
+        );
+        const w: FairPlayWarning = {
+          code: 'SYNC_COOLDOWN',
+          title: 'Sync cooldown active',
+          message: `Please wait ${waitSec}s before pushing another XP update. Rapid repeated syncs are paused to keep rankings fair.`,
+          rule: '10-Second Score Sync Cooldown',
+          severity: 'warning',
+        };
+        warnings.push(w);
+      } else {
+        // 2. Single-sync XP jump cap
+        if (patch.xp !== undefined) {
+          const maxAllowedXp = Math.min(
+            FAIR_PLAY_LIMITS.maxTotalXp,
+            target.xp + FAIR_PLAY_LIMITS.maxXpJumpPerSync,
+          );
+          if (requestedXp > maxAllowedXp) {
+            const w: FairPlayWarning = {
+              code: 'XP_JUMP_CLAMPED',
+              title: 'Sudden XP jump capped',
+              message: `Your sync tried to jump by +${(requestedXp - target.xp).toLocaleString()} XP at once. It was capped at +${FAIR_PLAY_LIMITS.maxXpJumpPerSync.toLocaleString()} XP for this sync (${maxAllowedXp.toLocaleString()} XP total).`,
+              rule: `Max +${FAIR_PLAY_LIMITS.maxXpJumpPerSync.toLocaleString()} XP per sync`,
+              severity: 'warning',
+            };
+            warnings.push(w);
+            recordFairPlayFlag(target, w, nowIso);
+            target.xp = maxAllowedXp;
+          } else {
+            target.xp = requestedXp;
+          }
+          target.allTimeXp = Math.max(target.allTimeXp || 0, target.xp);
+        }
+
+        // 3. Tasks completed daily ceiling
+        if (patch.tasksCompleted !== undefined) {
+          const rawTasks = cleanInt(patch.tasksCompleted, 0, FAIR_PLAY_LIMITS.maxTotalTasks);
+          const todaySnap = target.growthHistory.find((g) => g.dateIso === todayIso);
+          const baseTasks = todaySnap ? Math.min(todaySnap.tasksCompleted, target.tasksCompleted) : target.tasksCompleted;
+          const maxTasks = Math.min(FAIR_PLAY_LIMITS.maxTotalTasks, baseTasks + FAIR_PLAY_LIMITS.maxDailyTasksDelta);
+          if (rawTasks > maxTasks) {
+            const w: FairPlayWarning = {
+              code: 'TASKS_CAP_CLAMPED',
+              title: 'Daily task credit capped',
+              message: `Only up to +${FAIR_PLAY_LIMITS.maxDailyTasksDelta} newly completed tasks count per day on the leaderboard.`,
+              rule: `Max +${FAIR_PLAY_LIMITS.maxDailyTasksDelta} tasks/day`,
+              severity: 'warning',
+            };
+            warnings.push(w);
+            recordFairPlayFlag(target, w, nowIso);
+            target.tasksCompleted = maxTasks;
+          } else {
+            target.tasksCompleted = rawTasks;
+          }
+        }
+
+        // 4. Focus minutes daily ceiling
+        if (patch.focusMinutes !== undefined) {
+          const rawFocus = cleanInt(patch.focusMinutes, 0, FAIR_PLAY_LIMITS.maxTotalFocusMinutes);
+          const todaySnap = target.growthHistory.find((g) => g.dateIso === todayIso);
+          const baseFocus = todaySnap ? Math.min(todaySnap.focusMinutes, target.focusMinutes) : target.focusMinutes;
+          const maxFocus = Math.min(
+            FAIR_PLAY_LIMITS.maxTotalFocusMinutes,
+            baseFocus + FAIR_PLAY_LIMITS.maxDailyFocusMinutes,
+          );
+          if (rawFocus > maxFocus) {
+            const w: FairPlayWarning = {
+              code: 'FOCUS_CAP_CLAMPED',
+              title: 'Daily focus minutes capped',
+              message: `Leaderboard focus credit is capped at ${FAIR_PLAY_LIMITS.maxDailyFocusMinutes} minutes (8 hrs) per day to protect fair play.`,
+              rule: `Max ${FAIR_PLAY_LIMITS.maxDailyFocusMinutes} focus min/day`,
+              severity: 'warning',
+            };
+            warnings.push(w);
+            recordFairPlayFlag(target, w, nowIso);
+            target.focusMinutes = maxFocus;
+          } else {
+            target.focusMinutes = rawFocus;
+          }
+        }
+
+        // 5. Streak integrity vs account age
+        if (patch.activeStreak !== undefined) {
+          const rawStreak = cleanInt(patch.activeStreak, 0, 3650);
+          const ageDays = daysBetweenIso(target.createdAt, now.getTime());
+          const maxAllowedStreak = Math.max(
+            target.activeStreak,
+            ageDays + FAIR_PLAY_LIMITS.streakGraceDays,
+          );
+          if (rawStreak > maxAllowedStreak) {
+            const w: FairPlayWarning = {
+              code: 'STREAK_AGE_CLAMPED',
+              title: 'Streak exceeds account age',
+              message: `Active streak was capped at ${maxAllowedStreak}d based on when this Library ID was created.`,
+              rule: 'Streak Age Verification',
+              severity: 'warning',
+            };
+            warnings.push(w);
+            recordFairPlayFlag(target, w, nowIso);
+            target.activeStreak = maxAllowedStreak;
+          } else {
+            target.activeStreak = rawStreak;
+          }
+        }
+
+        target.lastScoreSyncAt = nowIso;
+      }
     }
-    if (patch.tasksCompleted !== undefined) target.tasksCompleted = cleanInt(patch.tasksCompleted, 0, 20_000);
-    if (patch.focusMinutes !== undefined) target.focusMinutes = cleanInt(patch.focusMinutes, 0, 100_000);
-    if (patch.activeStreak !== undefined) target.activeStreak = cleanInt(patch.activeStreak, 0, 3650);
 
     const dynamic = this.computeCurrentThresholds();
     const batch = resolveBatchForXp(target.xp, dynamic);
     target.batchId = batch.id;
     target.batchRoman = batch.roman;
     target.batchTitle = batch.title;
-    target.updatedAt = new Date().toISOString();
+    target.updatedAt = nowIso;
+
+    // Compute current rank to store accurate rolling growth snapshot
+    const sortedIds = Object.values(this.data.members)
+      .sort((a, b) => {
+        if (b.xp !== a.xp) return b.xp - a.xp;
+        if (b.activeStreak !== a.activeStreak) return b.activeStreak - a.activeStreak;
+        return a.createdAt.localeCompare(b.createdAt);
+      })
+      .map((m) => m.libraryId);
+    const rank = Math.max(1, sortedIds.indexOf(target.libraryId) + 1);
+    upsertGrowthSnapshot(target, rank, todayIso);
 
     this.saveToDisk();
     const list = this.listPublic(target.libraryId);
-    const updated =
-      list.find((m) => m.libraryId === target.libraryId) ??
-      toPublicMember(target, 1, dynamic, target.libraryId);
-    return { ok: true, member: updated };
+    const updated = list.find((m) => m.libraryId === target.libraryId);
+    if (updated) return { ok: true, member: updated, warnings };
+    return {
+      ok: true,
+      member: toPublicMember(target, rank, dynamic, buildFollowerCounts(this.data.members), target),
+      warnings,
+    };
+  }
+
+  public toggleFollow(
+    selfMember: StoredLeaderboardMember,
+    targetLibraryId: string,
+  ):
+    | { ok: true; following: boolean; followingIds: string[]; followersCount: number; followingCount: number }
+    | { ok: false; status: number; warning: FairPlayWarning; error: string } {
+    this.syncIfChanged();
+    const self = this.data.members[selfMember.libraryId];
+    if (!self) {
+      return {
+        ok: false,
+        status: 404,
+        error: 'Your account was not found.',
+        warning: {
+          code: 'SELF_FOLLOW_BLOCKED',
+          title: 'Account required',
+          message: 'Sign in with your Library ID before following rivals.',
+          rule: 'Authenticated Social Actions',
+          severity: 'blocked',
+        },
+      };
+    }
+
+    if (self.libraryId === targetLibraryId) {
+      const warning: FairPlayWarning = {
+        code: 'SELF_FOLLOW_BLOCKED',
+        title: 'Cannot follow yourself',
+        message: 'Pick another explorer on the leaderboard to follow as a rival.',
+        rule: 'No Self-Follow Rule',
+        severity: 'blocked',
+      };
+      return { ok: false, status: 400, error: warning.message, warning };
+    }
+
+    const target = this.data.members[targetLibraryId];
+    if (!target) {
+      return {
+        ok: false,
+        status: 404,
+        error: 'Explorer not found on the leaderboard.',
+        warning: {
+          code: 'SELF_FOLLOW_BLOCKED',
+          title: 'Explorer not found',
+          message: 'This Library ID is no longer on the active leaderboard.',
+          rule: 'Valid Target Check',
+          severity: 'blocked',
+        },
+      };
+    }
+
+    const isAlready = self.followingIds.includes(targetLibraryId);
+    if (isAlready) {
+      self.followingIds = self.followingIds.filter((id) => id !== targetLibraryId);
+    } else {
+      if (self.followingIds.length >= MAX_FOLLOWING_RIVALS) {
+        const warning: FairPlayWarning = {
+          code: 'FOLLOW_LIMIT_REACHED',
+          title: 'Rival limit reached',
+          message: `You can follow up to ${MAX_FOLLOWING_RIVALS} rivals at a time. Unfollow someone first to add a new rival.`,
+          rule: `Max ${MAX_FOLLOWING_RIVALS} followed rivals`,
+          severity: 'warning',
+        };
+        return { ok: false, status: 400, error: warning.message, warning };
+      }
+      self.followingIds = [...self.followingIds, targetLibraryId];
+    }
+
+    self.updatedAt = new Date().toISOString();
+    this.saveToDisk();
+    const counts = buildFollowerCounts(this.data.members);
+    return {
+      ok: true,
+      following: !isAlready,
+      followingIds: [...self.followingIds],
+      followingCount: self.followingIds.length,
+      followersCount: counts.get(targetLibraryId) ?? 0,
+    };
+  }
+
+  public getSocialProfile(selfMember: StoredLeaderboardMember): {
+    member: PublicLeaderboardMember;
+    following: PublicLeaderboardMember[];
+    followersCount: number;
+    growthHistory: GrowthSnapshot[];
+    fairPlayFlags: FairPlayFlagRecord[];
+  } | null {
+    this.syncIfChanged();
+    const self = this.data.members[selfMember.libraryId];
+    if (!self) return null;
+    const list = this.listPublic(self.libraryId);
+    const pubSelf = list.find((m) => m.libraryId === self.libraryId);
+    if (!pubSelf) return null;
+    const followingSet = new Set(self.followingIds);
+    const following = list.filter((m) => followingSet.has(m.libraryId));
+    return {
+      member: pubSelf,
+      following,
+      followersCount: pubSelf.followersCount,
+      growthHistory: [...self.growthHistory],
+      fairPlayFlags: [...(self.fairPlayFlags ?? [])],
+    };
+  }
+
+  public getCompareData(
+    selfMember: StoredLeaderboardMember,
+    targetLibraryId: string,
+  ):
+    | { ok: true; self: PublicLeaderboardMember; rival: PublicLeaderboardMember; comparison: CompareSummary }
+    | { ok: false; status: number; error: string } {
+    this.syncIfChanged();
+    const list = this.listPublic(selfMember.libraryId);
+    const pubSelf = list.find((m) => m.libraryId === selfMember.libraryId);
+    const pubRival = list.find((m) => m.libraryId === targetLibraryId);
+    if (!pubSelf) return { ok: false, status: 401, error: 'Sign in first to compare stats.' };
+    if (!pubRival) return { ok: false, status: 404, error: 'Explorer not found.' };
+    return {
+      ok: true,
+      self: pubSelf,
+      rival: pubRival,
+      comparison: computeCompareSummary(pubSelf, pubRival),
+    };
+  }
+
+  public getRelationshipIds(targetLibraryId: string): {
+    followerIds: string[];
+    followingIds: string[];
+  } | null {
+    this.syncIfChanged();
+    const target = this.data.members[targetLibraryId];
+    if (!target) return null;
+    const followerIds: string[] = [];
+    for (const m of Object.values(this.data.members)) {
+      if (m.libraryId !== targetLibraryId && m.followingIds.includes(targetLibraryId)) {
+        followerIds.push(m.libraryId);
+      }
+    }
+    return {
+      followerIds,
+      followingIds: [...target.followingIds],
+    };
   }
 
   public deleteMember(libraryId: string): boolean {
     this.syncIfChanged();
     if (!this.data.members[libraryId]) return false;
     delete this.data.members[libraryId];
+    for (const m of Object.values(this.data.members)) {
+      if (m.followingIds.includes(libraryId)) {
+        m.followingIds = m.followingIds.filter((id) => id !== libraryId);
+      }
+    }
     this.saveToDisk();
     return true;
   }
@@ -788,34 +1272,39 @@ export class LeaderboardStore {
     this.syncIfChanged();
     this.maybeAutoRolloverSeason();
     const dynamic = this.computeCurrentThresholds();
+    const followerCounts = buildFollowerCounts(this.data.members);
+    const selfMember = selfLibraryId ? this.data.members[selfLibraryId] ?? null : null;
     const sorted = Object.values(this.data.members).sort((a, b) => {
       if (b.xp !== a.xp) return b.xp - a.xp;
       if (b.activeStreak !== a.activeStreak) return b.activeStreak - a.activeStreak;
       return a.createdAt.localeCompare(b.createdAt);
     });
-    return sorted.map((m, idx) => toPublicMember(m, idx + 1, dynamic, selfLibraryId));
+    return sorted.map((m, idx) => toPublicMember(m, idx + 1, dynamic, followerCounts, selfMember));
   }
 
   public listAdminAccounts(): AdminMemberSummary[] {
     this.syncIfChanged();
     this.maybeAutoRolloverSeason();
     const dynamic = this.computeCurrentThresholds();
+    const followerCounts = buildFollowerCounts(this.data.members);
     const sorted = Object.values(this.data.members).sort((a, b) => {
       if (b.xp !== a.xp) return b.xp - a.xp;
       return (b.lastLoginAt || b.updatedAt).localeCompare(a.lastLoginAt || a.updatedAt);
     });
     return sorted.map((m, idx) => ({
-      ...toPublicMember(m, idx + 1, dynamic),
+      ...toPublicMember(m, idx + 1, dynamic, followerCounts, null),
       hasPassword: Boolean(m.passwordHash && m.passwordSalt),
       activeSessionsCount: m.sessionTokenHashes.length,
       createdAt: m.createdAt,
       lastLoginAt: m.lastLoginAt || m.updatedAt,
+      fairPlayFlags: [...(m.fairPlayFlags ?? [])],
     }));
   }
 
   public getStatsSummary(): {
     totalMembers: number;
     totalXp: number;
+    totalFairPlayFlags: number;
     champion: { libraryId: string; name: string; xp: number; batchTitle: string } | null;
     batchCounts: Record<BatchId, number>;
     dynamicThresholds: DynamicBatchThresholds;
@@ -837,14 +1326,17 @@ export class LeaderboardStore {
       learner: 0,
     };
     let totalXp = 0;
+    let totalFairPlayFlags = 0;
     for (const m of list) {
       totalXp += m.xp;
+      totalFairPlayFlags += m.fairPlayWarningCount;
       batchCounts[m.batchId] = (batchCounts[m.batchId] ?? 0) + 1;
     }
     const top = list[0] ?? null;
     return {
       totalMembers: list.length,
       totalXp,
+      totalFairPlayFlags,
       champion: top
         ? { libraryId: top.libraryId, name: top.name, xp: top.xp, batchTitle: top.batchTitle }
         : null,

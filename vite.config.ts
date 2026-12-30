@@ -15,9 +15,9 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
-          name: 'The Library',
-          short_name: 'The Library',
-          description: 'A calm personal planner with wooden shelves, focus timer, working-day timetable, Classic Light and Dark Oak modes, and Saturn your gentle AI companion.',
+          name: 'Task Library',
+          short_name: 'Task Library',
+          description: 'Task Library — a calm personal planner with wooden shelves, focus timer, working-day timetable, Classic Light and Dark Oak modes, and Saturn your gentle AI companion.',
           theme_color: '#FAF6EF',
           background_color: '#F5EFE6',
           display: 'standalone',

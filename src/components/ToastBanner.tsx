@@ -30,7 +30,7 @@ export function ToastBanner({ toast, onDismiss }: ToastBannerProps) {
       role="status"
       aria-live="polite"
       data-testid="toast-banner"
-      className={`sheet-slide-up fixed top-3 left-1/2 -translate-x-1/2 z-[90] w-[calc(100%-24px)] max-w-[420px] bg-[#FFFDF9]/98 dark:bg-[#221B15]/98 border ${accentBorder} shadow-[0_14px_34px_-10px_rgba(28,38,31,0.36)] dark:shadow-[0_18px_38px_-10px_rgba(0,0,0,0.82),0_0_22px_-12px_rgba(217,181,104,0.32)] rounded-2xl px-3.5 py-2.5 flex items-center gap-3`}
+      className={`sheet-slide-up fixed top-3 sm:top-[76px] left-1/2 -translate-x-1/2 sm:left-auto sm:right-5 sm:translate-x-0 z-[90] w-[calc(100%-24px)] max-w-[380px] bg-[#FFFDF9]/98 dark:bg-[#221B15]/98 border ${accentBorder} shadow-[0_14px_34px_-10px_rgba(28,38,31,0.36)] dark:shadow-[0_18px_38px_-10px_rgba(0,0,0,0.82),0_0_22px_-12px_rgba(217,181,104,0.32)] rounded-2xl px-3.5 py-2.5 flex items-center gap-3`}
     >
       <span
         className={`w-8 h-8 rounded-xl inline-flex items-center justify-center shrink-0 ${iconBg}`}
@@ -42,9 +42,11 @@ export function ToastBanner({ toast, onDismiss }: ToastBannerProps) {
         <p className="text-[13px] font-semibold text-[#1C261F] dark:text-[#F4ECE0] leading-tight truncate">
           {toast.title}
         </p>
-        <p className="text-[12px] text-[#5C5044] dark:text-[#C2B49F] mt-0.5 leading-snug line-clamp-2">
-          {toast.detail}
-        </p>
+        {toast.detail && (
+          <p className="text-[12px] text-[#5C5044] dark:text-[#C2B49F] mt-0.5 leading-snug line-clamp-2">
+            {toast.detail}
+          </p>
+        )}
       </div>
       {toast.actionLabel && toast.onAction && (
         <button

@@ -48,7 +48,7 @@ export function buildProblemReportText(opts?: { themeMode?: string }): string {
   const lines = [
     'Hi Danish,',
     '',
-    'I ran into a problem in The Library:',
+    'I ran into a problem in Task Library:',
     '(Please describe what happened — do not include private personal details.)',
     '',
     '--- App info (no personal data) ---',
@@ -64,7 +64,7 @@ export function buildProblemReportText(opts?: { themeMode?: string }): string {
 }
 
 export function buildProblemReportMailto(opts?: { themeMode?: string }): string {
-  const subject = encodeURIComponent(`The Library v${APP_VERSION} — Problem report`);
+  const subject = encodeURIComponent(`Task Library v${APP_VERSION} — Problem report`);
   const body = encodeURIComponent(buildProblemReportText(opts));
   return `mailto:${SUPPORT_EMAIL}?subject=${subject}&body=${body}`;
 }

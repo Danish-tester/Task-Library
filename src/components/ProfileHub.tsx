@@ -1,14 +1,17 @@
 import { type FormEvent, useEffect, useMemo, useState } from 'react';
 import {
+  Award,
   BarChart3,
   Bell,
   BellOff,
+  BookOpen,
   Check,
   ChevronRight,
   Clock,
   Compass,
   Copy,
   Download,
+  Flame,
   KeyRound,
   LogOut,
   Mail,
@@ -17,21 +20,24 @@ import {
   Play,
   Plus,
   RotateCcw,
+  Scale,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
-  Smartphone,
   Sparkles,
   Sun,
   Trash2,
+  TrendingUp,
   Upload,
+  UserCheck,
   UserCircle2,
+  UserMinus,
+  Users,
   Volume2,
   VolumeX,
   Zap,
   ZapOff,
 } from 'lucide-react';
-import { PWAInstallCard } from './PWAInstallBanner';
 import {
   buildProblemReportMailto,
   buildProblemReportText,
@@ -54,6 +60,7 @@ import type {
   UserProfile,
   WorkSchedule,
 } from '../types/assistant';
+import { NEBULA_SOUNDSCAPES, buildMusicCreditsSummary } from '../utils/soundscapes';
 import type { ShelfStat } from '../utils/schedule';
 import {
   COMMUTE_BUFFER_OPTIONS,
@@ -66,9 +73,28 @@ import {
 } from '../utils/workSchedule';
 import { sanitizeSaturnMemory } from '../utils/saturnMemory';
 import { getNotificationPermission } from '../services/notificationService';
-import { computeLibraryScore, validatePasswordStrength } from '../utils/leaderboard';
+import {
+  computeLegacyLevel,
+  computeLibraryScore,
+  validatePasswordStrength,
+  type CompareSummary,
+  type FairPlayFlagRecord,
+  type FairPlayWarning,
+  type GrowthSnapshot,
+  type PublicLeaderboardEntry,
+} from '../utils/leaderboard';
+import {
+  fetchCompareMembers,
+  fetchSocialProfile,
+  toggleFollowMember,
+} from '../utils/leaderboardClient';
 import { getStartOfWeekIso } from '../utils/planner';
 import { computeTimetableConsistency } from '../utils/timetable';
+import { CompareMembersModal } from './CompareMembersModal';
+import { FairPlayWarningModal } from './FairPlayWarningModal';
+import { MomentsPanel } from './MomentsPanel';
+import { OrbitShieldCard } from './OrbitShieldCard';
+import { ProfileAtlasExtras } from './ProfileAtlasExtras';
 import { StatisticsPanel } from './StatisticsPanel';
 
 const AVATAR_ACCENT_OPTIONS: Array<{
@@ -99,9 +125,10 @@ const SUB_TABS: Array<{
   label: string;
   icon: typeof BarChart3;
 }> = [
-  { id: 'stats', label: 'Your Journey', icon: BarChart3 },
-  { id: 'identity', label: 'Identity & Schedule', icon: UserCircle2 },
-  { id: 'preferences', label: 'Preferences & Data', icon: SlidersHorizontal },
+  { id: 'stats', label: 'Stats', icon: BarChart3 },
+  { id: 'moments', label: 'Moments', icon: BookOpen },
+  { id: 'identity', label: 'Identity', icon: UserCircle2 },
+  { id: 'preferences', label: 'Settings', icon: SlidersHorizontal },
 ];
 
 interface ProfileHubProps {
@@ -152,7 +179,6 @@ interface ProfileHubProps {
   onSetNotificationMode: (mode: NotificationMode) => void;
   onToggleLiteEffects: () => void;
   onReplayTour: () => void;
-  onOpenAndroid: () => void;
   onExportData: () => void;
   onImportData: (rawJson: string) => void;
   onResetAppData: () => void;
@@ -204,7 +230,6 @@ export function ProfileHub({
   onSetNotificationMode,
   onToggleLiteEffects,
   onReplayTour,
-  onOpenAndroid,
   onExportData,
   onImportData,
   onResetAppData,
@@ -253,6 +278,108 @@ export function ProfileHub({
   );
   const [scheduleSavedFlash, setScheduleSavedFlash] = useState(false);
   const [memorySavedFlash, setMemorySavedFlash] = useState(false);
+  const [socialSelf, setSocialSelf] = useState<PublicLeaderboardEntry | null>(null);
+  const [followingRivals, setFollowingRivals] = useState<PublicLeaderboardEntry[]>([]);
+  const [growthHistory, setGrowthHistory] = useState<GrowthSnapshot[]>([]);
+  const [fairPlayFlags, setFairPlayFlags] = useState<FairPlayFlagRecord[]>([]);
+  const [socialLoading, setSocialLoading] = useState(false);
+  const [unfollowBusyId, setUnfollowBusyId] = useState<string | null>(null);
+  const [fairPlayWarnings, setFairPlayWarnings] = useState<FairPlayWarning[]>([]);
+  const [compareState, setCompareState] = useState<{
+    self: PublicLeaderboardEntry | null;
+    rival: PublicLeaderboardEntry | null;
+    comparison: CompareSummary | null;
+    loading: boolean;
+    error: string | null;
+  }>({
+    self: null,
+    rival: null,
+    comparison: null,
+    loading: false,
+    error: null,
+  });
+
+  const [shareCopied, setShareCopied] = useState(false);
+  const [xpLedgerSummary, setXpLedgerSummary] = useState<{
+    seasonNumber: number;
+    seasonXp: number;
+    legacyXp: number;
+    todayXp: number;
+    dailyCap: number;
+    remainingToday: number;
+  } | null>(null);
+
+  const reloadOwnSocial = () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+    setSocialLoading(true);
+    void fetchSocialProfile().then((res) => {
+      if (res) {
+        setSocialSelf(res.member);
+        setFollowingRivals(res.following);
+        setGrowthHistory(res.growthHistory);
+        setFairPlayFlags(res.fairPlayFlags);
+      }
+      setSocialLoading(false);
+    });
+    void fetch('/api/xp/summary', { credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { ok?: boolean; summary?: { seasonNumber: number; seasonXp: number; legacyXp: number; todayXp: number; dailyCap: number; remainingToday: number } } | null) => {
+        if (data?.ok && data.summary) {
+          setXpLedgerSummary(data.summary);
+        }
+      })
+      .catch(() => {
+        // Offline or unauthenticated — keep quiet
+      });
+  };
+
+  useEffect(() => {
+    if (activeSubTab !== 'stats') return;
+    reloadOwnSocial();
+  }, [activeSubTab, profile.libraryId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleOpenCompare = async (targetLibraryId: string) => {
+    setCompareState({ self: null, rival: null, comparison: null, loading: true, error: null });
+    const res = await fetchCompareMembers(targetLibraryId);
+    if (!res.ok) {
+      setCompareState({ self: null, rival: null, comparison: null, loading: false, error: res.error });
+      return;
+    }
+    setCompareState({
+      self: res.self,
+      rival: res.rival,
+      comparison: res.comparison,
+      loading: false,
+      error: null,
+    });
+  };
+
+  const handleToggleFollow = async (targetLibraryId: string) => {
+    setUnfollowBusyId(targetLibraryId);
+    try {
+      const res = await toggleFollowMember(targetLibraryId);
+      if (!res.ok) {
+        if (res.warning) setFairPlayWarnings([res.warning]);
+        return;
+      }
+      if (!res.following) {
+        setFollowingRivals((prev) => prev.filter((r) => r.libraryId !== targetLibraryId));
+        setCompareState((prev) =>
+          prev.rival && prev.rival.libraryId === targetLibraryId
+            ? { ...prev, rival: { ...prev.rival, isFollowing: false } }
+            : prev,
+        );
+      } else {
+        setCompareState((prev) =>
+          prev.rival && prev.rival.libraryId === targetLibraryId
+            ? { ...prev, rival: { ...prev.rival, isFollowing: true } }
+            : prev,
+        );
+      }
+    } finally {
+      setUnfollowBusyId(null);
+    }
+  };
 
   useEffect(() => {
     setName(profile.name);
@@ -427,110 +554,363 @@ export function ProfileHub({
 
   return (
     <div data-testid="profile-hub" className="flex flex-col gap-5">
-      {/* Compact Profile Identity Header */}
-      <section className="themed-card rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-center gap-3.5 min-w-0">
-          <span
-            className="w-14 h-14 rounded-2xl text-white font-display text-[26px] font-semibold inline-flex items-center justify-center shrink-0 shadow-xs"
-            style={{ backgroundColor: avatarHex }}
-            aria-hidden="true"
-          >
-            {initial}
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="font-display text-[26px] leading-tight font-semibold text-[#1C261F] dark:text-[#F4ECE0] truncate">
-                {displayName}
-              </h1>
-              {profile.libraryId && (
+      {/* Observatory Header */}
+      <section className="themed-card rounded-2xl p-4 sm:p-6 flex flex-col gap-5">
+        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+          <div className="flex flex-col sm:flex-row sm:items-start gap-4 min-w-0 flex-1">
+            <span
+              className="w-[72px] h-[72px] rounded-full text-white font-display text-[28px] font-semibold inline-flex items-center justify-center border-[3px] border-[#FAF6EE] dark:border-[#171A21] shrink-0"
+              style={{ backgroundColor: avatarHex }}
+            >
+              {initial}
+            </span>
+
+            <div className="min-w-0 flex-1 flex flex-col gap-1.5">
+              <p className="text-[11.5px] font-medium text-[#6E6050] dark:text-[#A99F92]">
+                Observatory · Your profile, stats, private journal &amp; settings
+              </p>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                <h1 className="font-display text-[26px] leading-tight font-semibold text-[#1C261F] dark:text-[#F4ECE0] truncate">
+                  {displayName}
+                </h1>
+                {profile.libraryId && (
+                  <button
+                    type="button"
+                    data-testid="profile-library-id-copy"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(profile.libraryId || '').then(() => {
+                        setIdCopied(true);
+                        window.setTimeout(() => setIdCopied(false), 1800);
+                      });
+                    }}
+                    title="Copy your permanent Library ID"
+                    className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-lg bg-[#EFE8DA] dark:bg-[#1E242D] border border-[#BFAD85]/45 dark:border-[#D9B568]/30 font-mono text-[11px] font-bold tracking-wider text-[#1D4A2E] dark:text-[#F5CE6B] cursor-pointer whitespace-nowrap"
+                  >
+                    <span>{profile.libraryId}</span>
+                    {idCopied ? (
+                      <Check className="w-3.5 h-3.5 text-[#2D6E48] dark:text-[#6EE09A]" aria-hidden="true" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5 opacity-75" aria-hidden="true" />
+                    )}
+                  </button>
+                )}
+              </div>
+
+              <p className="text-[13.5px] text-[#4F4337] dark:text-[#C8BCAE] truncate">
+                {profile.mainGoal || 'Set your main goal in Identity'}
+              </p>
+              <p className="font-mono text-[11.5px] text-[#6E6050] dark:text-[#A99F92] tabular-nums">
+                {profileScore.batch.batchNumber ? `Batch ${profileScore.batch.roman} · ` : ''}
+                {profileScore.batch.title} · {(xpLedgerSummary?.seasonXp ?? profileScore.totalXp).toLocaleString()} XP
+                {profile.motto ? ` · “${profile.motto}”` : ''}
+              </p>
+
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pt-1 font-mono tabular-nums text-[12.5px]">
+                <span>
+                  <strong className="text-[14.5px] text-[#1C261F] dark:text-[#F4ECE0] mr-1">
+                    {socialSelf?.followersCount ?? 0}
+                  </strong>
+                  <span className="font-sans text-[#6E6050] dark:text-[#A99F92]">
+                    {(socialSelf?.followersCount ?? 0) === 1 ? 'follower' : 'followers'}
+                  </span>
+                </span>
+                <span>
+                  <strong className="text-[14.5px] text-[#1C261F] dark:text-[#F4ECE0] mr-1">
+                    {socialSelf?.followingCount ?? followingRivals.length}
+                  </strong>
+                  <span className="font-sans text-[#6E6050] dark:text-[#A99F92]">following</span>
+                </span>
+                <span>
+                  <strong className="text-[14.5px] text-[#1D4A2E] dark:text-[#D9B568] mr-1">
+                    {socialSelf?.activeStreak ?? 0}d
+                  </strong>
+                  <span className="font-sans text-[#6E6050] dark:text-[#A99F92]">streak</span>
+                </span>
                 <button
                   type="button"
-                  data-testid="profile-library-id-copy"
                   onClick={() => {
-                    void navigator.clipboard?.writeText(profile.libraryId || '').then(() => {
-                      setIdCopied(true);
-                      window.setTimeout(() => setIdCopied(false), 1800);
+                    const summary = `${displayName} (${profile.libraryId || 'Task Library'}) · ${(xpLedgerSummary?.seasonXp ?? profileScore.totalXp).toLocaleString()} XP · ${profileScore.batch.title}`;
+                    void navigator.clipboard?.writeText(summary).then(() => {
+                      setShareCopied(true);
+                      window.setTimeout(() => setShareCopied(false), 1800);
                     });
                   }}
-                  title="Copy your permanent Library ID"
-                  className="inline-flex items-center gap-1.5 min-h-[26px] px-2.5 rounded-lg bg-[#EFE8DA] dark:bg-[#1E242D] border border-[#BFAD85]/45 dark:border-[#D9B568]/30 font-mono text-[11px] font-bold tracking-wider text-[#1D4A2E] dark:text-[#F5CE6B] cursor-pointer whitespace-nowrap"
+                  className="font-sans font-semibold text-[#1D4A2E] dark:text-[#D9B568] hover:underline inline-flex items-center gap-1 cursor-pointer whitespace-nowrap min-h-[34px]"
                 >
-                  <span>{profile.libraryId}</span>
-                  {idCopied ? (
-                    <Check className="w-3 h-3 text-[#2D6E48] dark:text-[#6EE09A]" aria-hidden="true" />
+                  {shareCopied ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Copied</span>
+                    </>
                   ) : (
-                    <Copy className="w-3 h-3 opacity-75" aria-hidden="true" />
+                    <span>Share card</span>
                   )}
                 </button>
-              )}
-              {onLogoutAccount && (
-                <button
-                  type="button"
-                  data-testid="profile-logout-btn"
-                  onClick={onLogoutAccount}
-                  className="inline-flex items-center gap-1 min-h-[26px] px-2.5 rounded-lg bg-[#FBEAE5] dark:bg-[#331B17] border border-[#A63A2B]/25 dark:border-[#F2A391]/25 text-[11px] font-semibold text-[#A63A2B] dark:text-[#F2A391] cursor-pointer whitespace-nowrap"
-                >
-                  <LogOut className="w-3 h-3" aria-hidden="true" />
-                  <span>Log Out</span>
-                </button>
-              )}
+                {onLogoutAccount && (
+                  <button
+                    type="button"
+                    data-testid="profile-logout-btn"
+                    onClick={onLogoutAccount}
+                    className="font-sans font-semibold text-[#A63A2B] dark:text-[#F2A391] hover:underline inline-flex items-center gap-1 cursor-pointer whitespace-nowrap min-h-[34px]"
+                  >
+                    <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Log Out</span>
+                  </button>
+                )}
+              </div>
             </div>
-            <p className="text-[13px] text-[#4F4337] dark:text-[#C8BCAE] truncate mt-0.5">
-              {profile.mainGoal || 'Set your main goal in Identity & Schedule'}
-            </p>
-            <p className="font-mono text-[11px] text-[#6E6050] dark:text-[#A99F92] mt-0.5 tabular-nums">
-              {profileScore.batch.batchNumber ? `Batch ${profileScore.batch.roman} · ` : ''}
-              {profileScore.batch.title} · {profileScore.totalXp.toLocaleString()} XP
-              {profile.motto ? ` · “${profile.motto}”` : ''}
-            </p>
           </div>
-        </div>
 
-        {/* Clean 3-Sub-Tab Switcher */}
-        <div
-          role="tablist"
-          aria-label="Profile sections"
-          className="flex items-center gap-1 p-1 rounded-xl bg-[#EFE8DA] dark:bg-[#161920] border border-[#BFAD85]/45 dark:border-[#D9B568]/18 overflow-x-auto shrink-0"
-        >
-          {SUB_TABS.map((item) => {
-            const Icon = item.icon;
-            const active = activeSubTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                data-testid={`profile-tab-${item.id}`}
-                aria-selected={active}
-                onClick={() => onChangeSubTab(item.id)}
-                className={`min-h-[38px] px-3 rounded-lg text-[12px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                  active
-                    ? 'bg-[#1D4A2E] text-[#FAF6EE] dark:bg-[#23201B] dark:text-[#F5DC9B] dark:border dark:border-[#D9B568]/35'
-                    : 'text-[#4F4337] dark:text-[#A99F92] hover:text-[#1C261F] dark:hover:text-[#F4ECE0] border border-transparent'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
+          <div
+            role="tablist"
+            aria-label="Observatory sections"
+            className="grid grid-cols-4 sm:flex items-center gap-1 p-1 rounded-xl bg-[#EFE8DA] dark:bg-[#161920] border border-[#BFAD85]/45 dark:border-[#D9B568]/18 shrink-0 w-full sm:w-auto self-start"
+          >
+            {SUB_TABS.map((item) => {
+              const Icon = item.icon;
+              const active = activeSubTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  data-testid={`profile-tab-${item.id}`}
+                  aria-selected={active}
+                  onClick={() => onChangeSubTab(item.id)}
+                  className={`min-h-[44px] px-2.5 sm:px-3.5 rounded-lg text-[12px] font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                    active
+                      ? 'bg-[#1D4A2E] text-[#FAF6EE] dark:bg-[#23201B] dark:text-[#F5DC9B] dark:border dark:border-[#D9B568]/35'
+                      : 'text-[#4F4337] dark:text-[#A99F92] hover:text-[#1C261F] dark:hover:text-[#F4ECE0] border border-transparent'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0 hidden sm:inline" aria-hidden="true" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </section>
 
-      {/* Sub-Tab 1: Progress & Stats */}
+      {/* Sub-Tab: Moment Pages (private IndexedDB journal) */}
+      {activeSubTab === 'moments' && (
+        <MomentsPanel activeDateIso={activeDateIso} />
+      )}
+
+      {/* Sub-Tab 1: Growth & Ranks */}
       {activeSubTab === 'stats' && (
-        <StatisticsPanel
-          activeDateIso={activeDateIso}
-          mainGoal={profile.mainGoal}
-          pinnedGoals={pinnedGoals}
-          shelves={shelves}
-          tasks={tasks}
-          todayFocusMinutes={todayFocusMinutes}
-          perShelfStats={perShelfStats}
-          history={history}
-          onDeleteHistoryDay={onDeleteHistoryDay}
-          onClearHistory={onClearHistory}
-        />
+        <div className="flex flex-col gap-5">
+          {xpLedgerSummary && (
+            <section
+              data-testid="observatory-xp-ledger"
+              className="themed-card rounded-2xl px-4 sm:px-5 py-3.5 flex flex-wrap items-center justify-between gap-3"
+            >
+              <div className="min-w-0">
+                <p className="text-[12px] font-semibold text-[#1C261F] dark:text-[#F4ECE0]">
+                  Season {xpLedgerSummary.seasonNumber} XP Ledger
+                </p>
+                <p className="text-[11.5px] text-[#6E6050] dark:text-[#A99F92]">
+                  Verified server total · daily cap resets at UTC midnight
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-1 font-mono tabular-nums text-[12.5px]">
+                <span>
+                  <strong className="text-[#1D4A2E] dark:text-[#F5CE6B] mr-1">
+                    {xpLedgerSummary.seasonXp.toLocaleString()}
+                  </strong>
+                  <span className="font-sans text-[#6E6050] dark:text-[#A99F92]">season</span>
+                </span>
+                <span>
+                  <strong className="text-[#1C261F] dark:text-[#F4ECE0] mr-1">
+                    {xpLedgerSummary.legacyXp.toLocaleString()}
+                  </strong>
+                  <span className="font-sans text-[#6E6050] dark:text-[#A99F92]">legacy</span>
+                </span>
+                <span>
+                  <strong className="text-[#1C261F] dark:text-[#F4ECE0] mr-1">
+                    {xpLedgerSummary.todayXp}/{xpLedgerSummary.dailyCap}
+                  </strong>
+                  <span className="font-sans text-[#6E6050] dark:text-[#A99F92]">today</span>
+                </span>
+              </div>
+            </section>
+          )}
+          <StatisticsPanel
+            activeDateIso={activeDateIso}
+            mainGoal={profile.mainGoal}
+            pinnedGoals={pinnedGoals}
+            shelves={shelves}
+            tasks={tasks}
+            todayFocusMinutes={todayFocusMinutes}
+            perShelfStats={perShelfStats}
+            history={history}
+            onDeleteHistoryDay={onDeleteHistoryDay}
+            onClearHistory={onClearHistory}
+          />
+
+          {/* Server-Synced Growth & Rivals */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <section
+              data-testid="profile-growth-timeline"
+              className="themed-card rounded-2xl p-4 sm:p-5 flex flex-col gap-3.5"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-[20px] font-semibold text-[#1C261F] dark:text-[#F4ECE0] inline-flex items-center gap-2 leading-tight">
+                    <TrendingUp className="w-4.5 h-4.5 text-[#1D4A2E] dark:text-[#D9B568]" aria-hidden="true" />
+                    <span>Leaderboard Growth</span>
+                  </h2>
+                  <p className="text-[12px] text-[#6E6050] dark:text-[#A99F92] mt-0.5">
+                    Daily synced XP history stored on your account
+                  </p>
+                </div>
+                {socialSelf && (
+                  <span className="font-mono text-[11.5px] font-bold text-[#1D4A2E] dark:text-[#F5CE6B] tabular-nums whitespace-nowrap">
+                    Rank #{socialSelf.rank}
+                  </span>
+                )}
+              </div>
+
+              {socialLoading ? (
+                <p className="text-[12.5px] text-[#6E6050] dark:text-[#A99F92] py-6 text-center">
+                  Loading synced history…
+                </p>
+              ) : growthHistory.length === 0 ? (
+                <p className="text-[12.5px] text-[#6E6050] dark:text-[#A99F92] py-6 text-center">
+                  Sync your score on Ranks to start tracking daily growth bars.
+                </p>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-end gap-1.5 h-28 pt-2">
+                    {growthHistory.slice(-14).map((snap) => {
+                      const maxXp = Math.max(1, ...growthHistory.slice(-14).map((g) => g.xp));
+                      const pct = Math.max(8, Math.round((snap.xp / maxXp) * 100));
+                      return (
+                        <div
+                          key={snap.dateIso}
+                          title={`${snap.dateIso}: ${snap.xp.toLocaleString()} XP · ${snap.tasksCompleted} tasks · ${snap.focusMinutes}m`}
+                          className="flex-1 flex flex-col items-center justify-end h-full gap-1 min-w-0"
+                        >
+                          <div
+                            className="w-full rounded-t-md bg-[#1D4A2E]/85 dark:bg-[#D9B568]/85 transition-all"
+                            style={{ height: `${pct}%` }}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="flex items-center justify-between font-mono text-[10.5px] text-[#7E6C59] dark:text-[#9A8F82] tabular-nums">
+                    <span>{growthHistory.slice(-14)[0]?.dateIso}</span>
+                    <span>
+                      {socialSelf ? `${socialSelf.followersCount} followers · ${socialSelf.followingCount} following` : ''}
+                    </span>
+                    <span>{growthHistory.slice(-14)[growthHistory.slice(-14).length - 1]?.dateIso}</span>
+                  </div>
+                </div>
+              )}
+
+              {fairPlayFlags.length > 0 && (
+                <div className="pt-3 border-t border-[#8E6747]/15 dark:border-white/10 flex items-start gap-2 text-[12px] text-[#8E6520] dark:text-[#EAC572]">
+                  <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <p>
+                    {fairPlayFlags.length} fair-play adjustment{fairPlayFlags.length === 1 ? '' : 's'} logged. Latest: {fairPlayFlags[0].detail}
+                  </p>
+                </div>
+              )}
+            </section>
+
+            <section
+              data-testid="profile-rivals-card"
+              className="themed-card rounded-2xl p-4 sm:p-5 flex flex-col gap-3.5"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-[20px] font-semibold text-[#1C261F] dark:text-[#F4ECE0] inline-flex items-center gap-2 leading-tight">
+                    <Users className="w-4.5 h-4.5 text-[#1D4A2E] dark:text-[#D9B568]" aria-hidden="true" />
+                    <span>My Rivals &amp; Following</span>
+                  </h2>
+                  <p className="text-[12px] text-[#6E6050] dark:text-[#A99F92] mt-0.5">
+                    Compare stats side-by-side with explorers you follow
+                  </p>
+                </div>
+                <span className="font-mono text-[11px] font-semibold text-[#6E6050] dark:text-[#A99F92] tabular-nums whitespace-nowrap">
+                  {followingRivals.length} tracked
+                </span>
+              </div>
+
+              {socialLoading ? (
+                <p className="text-[12.5px] text-[#6E6050] dark:text-[#A99F92] py-6 text-center">
+                  Loading rivals…
+                </p>
+              ) : followingRivals.length === 0 ? (
+                <p className="text-[12.5px] text-[#6E6050] dark:text-[#A99F92] py-6 text-center">
+                  You are not following any rivals yet. Open Ranks to follow explorers and compare stats.
+                </p>
+              ) : (
+                <ul className="flex flex-col gap-2.5 max-h-[260px] overflow-y-auto pr-0.5">
+                  {followingRivals.map((rival) => (
+                    <li
+                      key={rival.libraryId}
+                      data-testid={`profile-rival-${rival.libraryId}`}
+                      className="rounded-xl bg-[#FAF6EE] dark:bg-[#1B2028] border border-[#BFAD85]/40 dark:border-white/8 px-3 py-2.5 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-[13px] font-semibold text-[#1C261F] dark:text-[#F4ECE0] truncate">
+                          {rival.name}
+                          <span className="ml-1.5 font-mono text-[10.5px] font-normal text-[#6E6050] dark:text-[#9A8F82]">
+                            #{rival.rank}
+                          </span>
+                        </p>
+                        <p className="font-mono text-[10.5px] text-[#6E6050] dark:text-[#A99F92] tabular-nums truncate">
+                          {rival.xp.toLocaleString()} XP · {rival.batchTitle}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenCompare(rival.libraryId)}
+                          className="min-h-[32px] px-2.5 rounded-lg bg-[#EFE8DA] dark:bg-[#23201B] text-[#1D4A2E] dark:text-[#D9B568] text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          <Scale className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Compare</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={unfollowBusyId === rival.libraryId}
+                          aria-label={`Unfollow ${rival.name}`}
+                          onClick={() => void handleToggleFollow(rival.libraryId)}
+                          className="w-8 h-8 rounded-lg text-[#7E6C59] dark:text-[#A99F92] hover:bg-[#FBEAE5] hover:text-[#A63A2B] dark:hover:bg-[#331B17] dark:hover:text-[#F2A391] inline-flex items-center justify-center cursor-pointer disabled:opacity-50"
+                        >
+                          <UserMinus className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              {socialSelf && (
+                <div className="pt-2 border-t border-[#8E6747]/12 dark:border-white/8 flex items-center gap-1.5 text-[11.5px] text-[#6E6050] dark:text-[#9A8F82]">
+                  <UserCheck className="w-3.5 h-3.5 text-[#1D4A2E] dark:text-[#6BCB92]" aria-hidden="true" />
+                  <span>{socialSelf.followersCount} explorer{socialSelf.followersCount === 1 ? '' : 's'} follow your progress</span>
+                </div>
+              )}
+            </section>
+          </div>
+
+          <ProfileAtlasExtras
+            profile={profile}
+            activeDateIso={activeDateIso}
+            history={history}
+            todayCompletedTasks={tasks.filter((t) => t.completed).length}
+            todayFocusMinutes={todayFocusMinutes}
+            seasonLabel={`Season ${xpLedgerSummary?.seasonNumber ?? 1}`}
+            batchTitle={profileScore.batch.title}
+            seasonXp={xpLedgerSummary?.seasonXp ?? profileScore.totalXp}
+            legacyLevel={computeLegacyLevel(xpLedgerSummary?.legacyXp ?? profileScore.totalXp).level}
+            activeStreak={socialSelf?.activeStreak ?? 0}
+          />
+        </div>
       )}
 
       {/* Sub-Tab 2: Identity & Working Day Schedule */}
@@ -1589,22 +1969,6 @@ export function ProfileHub({
 
                 <button
                   type="button"
-                  data-testid="open-android-btn"
-                  onClick={onOpenAndroid}
-                  className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[#FAF4E8]/75 dark:hover:bg-white/4 cursor-pointer transition-colors"
-                >
-                  <div className="flex items-center gap-3 min-w-0">
-                    <Smartphone className="w-4 h-4 text-[#1D4A2E] dark:text-[#D9B568] shrink-0" aria-hidden="true" />
-                    <div className="min-w-0">
-                      <p className="text-[13.5px] font-semibold text-[#1C261F] dark:text-[#F4ECE0]">Android App &amp; SDK</p>
-                      <p className="text-[11.5px] text-[#6E6050] dark:text-[#9A8F82]">Install PWA or download Kotlin wrapper</p>
-                    </div>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-[#9B816A] dark:text-[#7E7468] shrink-0" aria-hidden="true" />
-                </button>
-
-                <button
-                  type="button"
                   data-testid="profile-export-btn"
                   onClick={onExportData}
                   className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[#FAF4E8]/75 dark:hover:bg-white/4 cursor-pointer transition-colors"
@@ -1692,8 +2056,6 @@ export function ProfileHub({
                 )}
               </div>
 
-              <PWAInstallCard />
-
               {testerLabel && onLogoutTester && (
                 <div className="px-4 sm:px-5 py-3 border-t border-[#8E6747]/14 dark:border-white/10 flex items-center justify-between gap-3">
                   <div className="min-w-0">
@@ -1761,9 +2123,9 @@ export function ProfileHub({
               </div>
             </section>
 
-            {/* About The Library — Version, Developer Credit & Music License */}
+            {/* About Task Library — Version, Developer Credit & Music License */}
             <section
-              aria-label="About The Library"
+              aria-label="About Task Library"
               data-testid="about-credit-card"
               className="themed-card rounded-2xl px-5 py-4 flex flex-col gap-3.5"
             >
@@ -1771,7 +2133,7 @@ export function ProfileHub({
                 <div className="min-w-0">
                   <p className="catalog-kicker">About</p>
                   <p className="font-display text-[19px] leading-tight font-semibold text-[#1C261F] dark:text-[#F4ECE0] mt-0.5">
-                    The <span className="italic text-[#1D4A2E] dark:text-[#D9B568] font-medium">Library</span>{' '}
+                    Task <span className="italic text-[#1D4A2E] dark:text-[#D9B568] font-medium">Library</span>{' '}
                     <span className="font-mono text-[11px] font-semibold text-[#6E6050] dark:text-[#A99F92] ml-1">
                       v1.0.0
                     </span>
@@ -1790,14 +2152,17 @@ export function ProfileHub({
 
               <div className="pt-3 border-t border-[#8E6747]/15 dark:border-white/10">
                 <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6E6050] dark:text-[#A99F92]">
-                  Music Credits &amp; License
+                  Music Credits &amp; License ({NEBULA_SOUNDSCAPES.length} Tracks)
                 </p>
                 <p className="text-[11.5px] leading-relaxed text-[#5C4939] dark:text-[#B9AFA2] mt-1">
-                  Focus Sanctuary tracks by <span className="font-medium text-[#1C261F] dark:text-[#EFE6D8]">Kevin MacLeod</span> (incompetech.com):
-                  Gymnopedie No. 1, Ambiment, Relaxing Piano Music, Deep Relaxation, Ethereal Relaxation, Porch Swing Days, Fluidscape, and Clean Soul.
-                  Licensed under Creative Commons Attribution 4.0 (CC BY 4.0).
+                  {buildMusicCreditsSummary().attribution}
+                </p>
+                <p className="text-[11px] leading-relaxed text-[#6E6050] dark:text-[#9A8F82] mt-1.5">
+                  {NEBULA_SOUNDSCAPES.map((track) => `${track.title} (${track.category})`).join(' · ')}
                 </p>
               </div>
+
+              <OrbitShieldCard />
 
               {onChangePassword && (
                 <form
@@ -1923,6 +2288,24 @@ export function ProfileHub({
           </div>
         </div>
       )}
+
+      <FairPlayWarningModal
+        warnings={fairPlayWarnings}
+        onClose={() => setFairPlayWarnings([])}
+      />
+
+      <CompareMembersModal
+        self={compareState.self}
+        rival={compareState.rival}
+        comparison={compareState.comparison}
+        loading={compareState.loading}
+        error={compareState.error}
+        followPending={compareState.rival ? unfollowBusyId === compareState.rival.libraryId : false}
+        onToggleFollow={(id) => void handleToggleFollow(id)}
+        onClose={() =>
+          setCompareState({ self: null, rival: null, comparison: null, loading: false, error: null })
+        }
+      />
     </div>
   );
 }

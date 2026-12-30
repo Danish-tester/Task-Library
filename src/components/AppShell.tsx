@@ -26,11 +26,10 @@ const NAV_ITEMS: Array<{
   icon: typeof BookOpen;
 }> = [
   { id: 'shelves', label: 'Shelves', mobileLabel: 'Shelves', icon: BookOpen },
-  { id: 'timetable', label: 'Timetable', mobileLabel: 'Plan', icon: CalendarClock },
-  { id: 'ranks', label: 'Ranks', mobileLabel: 'Ranks', icon: Trophy },
+  { id: 'timetable', label: 'Timetable', mobileLabel: 'Timetable', icon: CalendarClock },
   { id: 'focus', label: 'Focus', mobileLabel: 'Focus', icon: Headphones },
+  { id: 'universes', label: 'Universes', mobileLabel: 'Universes', icon: Trophy },
   { id: 'assistant', label: 'Saturn', mobileLabel: 'Saturn', icon: MessageCircleHeart },
-  { id: 'profile', label: 'Profile', mobileLabel: 'Profile', icon: UserCircle2 },
 ];
 
 interface AppShellProps {
@@ -87,7 +86,7 @@ export function AppShell({
               </span>
               <span className="flex flex-col items-start">
                 <span className="font-display text-[21px] sm:text-[23px] leading-none font-semibold text-[#1C261F] dark:text-[#F4ECE0] tracking-tight">
-                  The <span className="italic text-[#1D4A2E] dark:text-[#D9B568] font-medium">Library</span>
+                  Task <span className="italic text-[#1D4A2E] dark:text-[#D9B568] font-medium">Library</span>
                 </span>
                 <span className="text-[10.5px] font-mono text-[#6E6050] dark:text-[#9A8F82] mt-0.5 tabular-nums leading-none">
                   {formatDisplayDate(activeDateIso)}
@@ -164,8 +163,8 @@ export function AppShell({
               type="button"
               data-testid="header-profile-btn"
               onClick={() => onSelectTab('profile')}
-              aria-label={userName ? `Open ${userName}'s profile` : 'Open profile'}
-              title={userName ? `${userName} · Profile & Stats` : 'Profile & Stats'}
+              aria-label={userName ? `Open ${userName}'s Observatory` : 'Open Observatory'}
+              title={userName ? `${userName} · Observatory (Profile)` : 'Observatory (Profile)'}
               className={`w-10 h-10 rounded-full text-[13px] font-display font-semibold inline-flex items-center justify-center shrink-0 cursor-pointer transition-transform active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4A2E] dark:focus-visible:ring-[#D9B568] ${avatarTone} ${
                 activeTab === 'profile'
                   ? 'ring-2 ring-offset-2 ring-[#1D4A2E]/45 dark:ring-[#D9B568]/65 dark:ring-offset-[#0E1117]'
@@ -185,12 +184,12 @@ export function AppShell({
         </div>
       </main>
 
-      {/* Mobile Fixed 6-Tab Bottom Dock */}
+      {/* Mobile Fixed 5-Tab Bottom Dock */}
       <nav
         aria-label="Mobile navigation"
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#FFFDF8]/95 dark:bg-[#0E1117]/94 static-blur-surface border-t border-[#8E6747]/22 dark:border-[#D9B568]/18 pb-[env(safe-area-inset-bottom)] transition-colors duration-300"
       >
-        <div className="grid grid-cols-6 items-center h-[60px] px-0.5">
+        <div className="grid grid-cols-5 items-center h-[60px] px-0.5">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;

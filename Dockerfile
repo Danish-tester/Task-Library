@@ -19,6 +19,7 @@ RUN npm install --omit=dev --no-audit --no-fund && npm cache clean --force
 
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/dist-server ./dist-server
+COPY --from=builder /app/firebase-applet-config.json ./firebase-applet-config.json
 
 RUN mkdir -p /data && chown -R node:node /data /app
 USER node

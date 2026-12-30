@@ -4,6 +4,7 @@ import type {
   SaturnAvatarVariant,
   TaskItem,
 } from '../types/assistant';
+import { PINNED_ROUTINE_SHELF_ID } from './timetable';
 
 export type BatchId =
   | 'batch_1'
@@ -283,6 +284,115 @@ export function getNextBatchTier(
   };
 }
 
+export const DAILY_XP_CAP = 160;
+export const XP_LEDGER_FORMULA = {
+  taskCompletedXp: 10,
+  goalCompletedXp: 18,
+  focusMinutesPerXp: 2,
+  focusMaxPerEventXp: 60,
+  streakDayXp: 15,
+  dailyCapXp: DAILY_XP_CAP,
+} as const;
+
+export type RankBoardMode = 'season' | 'weekly' | 'legacy';
+
+export interface LegacyLevelInfo {
+  level: number;
+  title: string;
+  legacyXp: number;
+  currentFloorXp: number;
+  nextLevelXp: number;
+  remainingXp: number;
+  progressPct: number;
+}
+
+function legacyTitleForLevel(level: number): string {
+  if (level >= 30) return 'Constellation';
+  if (level >= 22) return 'Luminary';
+  if (level >= 15) return 'Astronomer';
+  if (level >= 10) return 'Chronist';
+  if (level >= 6) return 'Navigator';
+  if (level >= 3) return 'Wayfarer';
+  return 'Starlight';
+}
+
+/**
+ * Progressive, never-resetting Legacy Level computed from cumulative all-time XP.
+ * Step cost starts at 150 XP for Level 1→2 and grows by +50 XP per level.
+ */
+export function computeLegacyLevel(rawLegacyXp: number): LegacyLevelInfo {
+  const legacyXp = Number.isFinite(rawLegacyXp) ? Math.max(0, Math.floor(rawLegacyXp)) : 0;
+  let level = 1;
+  let currentFloorXp = 0;
+  let stepCost = 150;
+  while (legacyXp >= currentFloorXp + stepCost && level < 999) {
+    currentFloorXp += stepCost;
+    level += 1;
+    stepCost = 150 + (level - 1) * 50;
+  }
+  const nextLevelXp = currentFloorXp + stepCost;
+  const remainingXp = Math.max(0, nextLevelXp - legacyXp);
+  const progressPct = Math.max(
+    0,
+    Math.min(100, Math.round(((legacyXp - currentFloorXp) / stepCost) * 100)),
+  );
+  return {
+    level,
+    title: legacyTitleForLevel(level),
+    legacyXp,
+    currentFloorXp,
+    nextLevelXp,
+    remainingXp,
+    progressPct,
+  };
+}
+
+export interface SeasonCountdown {
+  endsAtIso: string;
+  daysLeft: number;
+  hoursLeft: number;
+  label: string;
+}
+
+export function getSeasonCountdown(now = new Date()): SeasonCountdown {
+  const nextMonthStartMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1, 0, 0, 0, 0);
+  const remainingMs = Math.max(0, nextMonthStartMs - now.getTime());
+  const totalHours = Math.floor(remainingMs / (60 * 60 * 1000));
+  const daysLeft = Math.floor(totalHours / 24);
+  const hoursLeft = totalHours % 24;
+  const label =
+    daysLeft > 0
+      ? `${daysLeft}d ${hoursLeft}h left`
+      : hoursLeft > 0
+        ? `${hoursLeft}h left`
+        : 'Ending soon';
+  return {
+    endsAtIso: new Date(nextMonthStartMs).toISOString(),
+    daysLeft,
+    hoursLeft,
+    label,
+  };
+}
+
+export function getBoardMetricXp(entry: PublicLeaderboardEntry, mode: RankBoardMode): number {
+  if (mode === 'weekly') return Math.max(0, Math.floor(entry.weeklyXp ?? 0));
+  if (mode === 'legacy') return Math.max(0, Math.floor(entry.allTimeXp ?? entry.xp ?? 0));
+  return Math.max(0, Math.floor(entry.xp ?? 0));
+}
+
+export function sortEntriesForBoard(
+  entries: readonly PublicLeaderboardEntry[],
+  mode: RankBoardMode,
+): PublicLeaderboardEntry[] {
+  const sorted = [...entries].sort((a, b) => {
+    const diff = getBoardMetricXp(b, mode) - getBoardMetricXp(a, mode);
+    if (diff !== 0) return diff;
+    if (b.activeStreak !== a.activeStreak) return b.activeStreak - a.activeStreak;
+    return a.name.localeCompare(b.name);
+  });
+  return sorted.map((entry, idx) => ({ ...entry, rank: idx + 1 }));
+}
+
 export interface LibraryScoreBreakdown {
   totalXp: number;
   taskXp: number;
@@ -321,7 +431,15 @@ export function computeLibraryScore(
   let historyFocusMinutes = 0;
   let strongDays = 0;
   for (const day of input.history.slice(-120)) {
-    historyTasksDone += Math.max(0, Math.min(40, day.completedTasks || 0));
+    // Avoid double-counting pinned goals: historicalPinnedBonus already rewards them
+    // from pinnedGoals.completedDates, so prefer secondary-shelf totals when present.
+    const secondaryCompleted =
+      Array.isArray(day.shelfBreakdown) && day.shelfBreakdown.length > 0
+        ? day.shelfBreakdown
+            .filter((s) => s.shelfId !== PINNED_ROUTINE_SHELF_ID)
+            .reduce((sum, s) => sum + Math.max(0, s.completed || 0), 0)
+        : Math.max(0, day.completedTasks || 0);
+    historyTasksDone += Math.max(0, Math.min(40, secondaryCompleted));
     historyFocusMinutes += Math.max(0, Math.min(360, day.focusMinutes || 0));
     if (day.totalTasks > 0 && day.completionRate >= 75) {
       strongDays += 1;
@@ -588,6 +706,53 @@ export async function hashOfflinePin(pin: string, salt: string): Promise<string>
   return (h >>> 0).toString(16).padStart(8, '0');
 }
 
+export const MAX_FOLLOWING_RIVALS = 50;
+
+export const FAIR_PLAY_LIMITS = {
+  minSyncCooldownMs: 10_000,
+  maxXpJumpPerSync: 1_800,
+  maxDailyFocusMinutes: 480,
+  maxDailyTasksDelta: 60,
+  maxTotalXp: 120_000,
+  maxTotalTasks: 20_000,
+  maxTotalFocusMinutes: 100_000,
+  streakGraceDays: 3,
+} as const;
+
+export interface FairPlayWarning {
+  code:
+    | 'XP_JUMP_CLAMPED'
+    | 'FOCUS_CAP_CLAMPED'
+    | 'TASKS_CAP_CLAMPED'
+    | 'STREAK_AGE_CLAMPED'
+    | 'SYNC_COOLDOWN'
+    | 'SELF_FOLLOW_BLOCKED'
+    | 'FOLLOW_LIMIT_REACHED'
+    | 'NAME_TAKEN'
+    | 'INVALID_IMAGE';
+  title: string;
+  message: string;
+  rule: string;
+  severity: 'warning' | 'blocked';
+}
+
+export interface FairPlayFlagRecord {
+  id: string;
+  code: FairPlayWarning['code'];
+  title: string;
+  detail: string;
+  at: string;
+}
+
+export interface GrowthSnapshot {
+  dateIso: string;
+  xp: number;
+  tasksCompleted: number;
+  focusMinutes: number;
+  activeStreak: number;
+  rank: number;
+}
+
 export interface PublicLeaderboardEntry {
   rank: number;
   libraryId: string;
@@ -598,6 +763,8 @@ export interface PublicLeaderboardEntry {
   saturnAvatar: SaturnAvatarVariant;
   xp: number;
   allTimeXp?: number;
+  weeklyXp?: number;
+  legacyLevel?: number;
   batchId: BatchId;
   batchRoman: string;
   batchTitle: string;
@@ -608,6 +775,45 @@ export interface PublicLeaderboardEntry {
   winningMomentImage: string | null;
   updatedAt: string;
   isSelf?: boolean;
+  isFollowing?: boolean;
+  followsYou?: boolean;
+  followingCount?: number;
+  followersCount?: number;
+  fairPlayWarningCount?: number;
+  growthHistory?: GrowthSnapshot[];
+}
+
+export interface CompareSummary {
+  xpDelta: number; // self - rival (positive = ahead)
+  allTimeXpDelta: number;
+  rankDelta: number; // rival.rank - self.rank (positive = ahead)
+  tasksDelta: number;
+  focusDelta: number;
+  streakDelta: number;
+  leader: 'self' | 'rival' | 'tie';
+}
+
+export function computeCompareSummary(
+  self: Pick<PublicLeaderboardEntry, 'rank' | 'xp' | 'allTimeXp' | 'tasksCompleted' | 'focusMinutes' | 'activeStreak'>,
+  rival: Pick<PublicLeaderboardEntry, 'rank' | 'xp' | 'allTimeXp' | 'tasksCompleted' | 'focusMinutes' | 'activeStreak'>,
+): CompareSummary {
+  const xpDelta = Math.round(self.xp - rival.xp);
+  const allTimeXpDelta = Math.round((self.allTimeXp ?? self.xp) - (rival.allTimeXp ?? rival.xp));
+  const rankDelta = Math.round(rival.rank - self.rank);
+  const tasksDelta = Math.round(self.tasksCompleted - rival.tasksCompleted);
+  const focusDelta = Math.round(self.focusMinutes - rival.focusMinutes);
+  const streakDelta = Math.round(self.activeStreak - rival.activeStreak);
+  const leader: CompareSummary['leader'] =
+    xpDelta > 0 ? 'self' : xpDelta < 0 ? 'rival' : rankDelta > 0 ? 'self' : rankDelta < 0 ? 'rival' : 'tie';
+  return {
+    xpDelta,
+    allTimeXpDelta,
+    rankDelta,
+    tasksDelta,
+    focusDelta,
+    streakDelta,
+    leader,
+  };
 }
 
 /**

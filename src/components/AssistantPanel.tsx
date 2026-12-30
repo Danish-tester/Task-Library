@@ -2,6 +2,7 @@ import { type FormEvent, useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
   Check,
+  ChevronDown,
   Clock,
   KeyRound,
   Send,
@@ -11,18 +12,15 @@ import {
   Volume2,
   Wand2,
   WifiOff,
-  Waves,
 } from 'lucide-react';
 import { useOnlineStatus } from './OfflineIndicator';
 import type {
-  AmbientSoundId,
   CompanionMessage,
   SaturnAvatarVariant,
   SaturnStyle,
   VoicePreset,
 } from '../types/assistant';
 import {
-  AMBIENT_SOUNDS,
   SATURN_AVATARS,
   getMoodLabelAndLine,
   type SaturnMood,
@@ -41,6 +39,14 @@ import {
   type FirstStepBreakdown,
   type MorningNotePayload,
 } from '../utils/saturnMemory';
+import { getSeasonCountdown } from '../utils/leaderboard';
+import type { XpSummaryPayload } from '../utils/leaderboardClient';
+import {
+  buildRankAnalysisReport,
+  type RankAnalysisReport,
+  type RankSnapshotForSaturn,
+} from '../utils/rankAnalyst';
+import type { OrbitRaceStanding, OrbitWeekCountdown } from '../utils/orbiter';
 import { SaturnAvatar, type SaturnMoment } from './SaturnAvatar';
 
 const TIMEFRAME_OPTIONS = [
@@ -86,18 +92,14 @@ interface AssistantPanelProps {
   saturnMoment?: SaturnMoment;
   saturnAvatar?: SaturnAvatarVariant;
   saturnMood?: SaturnMood;
-  ambientSound?: AmbientSoundId;
-  ambientVolume?: number;
-  soundEnabled?: boolean;
   onSelectSaturnAvatar?: (avatar: SaturnAvatarVariant) => void;
-  onSelectAmbientSound?: (id: AmbientSoundId) => void;
-  onChangeAmbientVolume?: (vol: number) => void;
   onSaturnReaction?: (reaction: SaturnReaction) => void;
   onTapPurr?: () => void;
   onSleepNotice?: () => void;
   inviteLocked?: boolean;
   testerLabel?: string | null;
   onOpenAccessGate?: () => void;
+  onRankSnapshotLoaded?: (snap: RankSnapshotForSaturn | null) => void;
 }
 
 export function AssistantPanel({
@@ -133,18 +135,14 @@ export function AssistantPanel({
   saturnMoment = 'none',
   saturnAvatar = 'classic',
   saturnMood = 'calm',
-  ambientSound = 'off',
-  ambientVolume = 0.35,
-  soundEnabled = true,
   onSelectSaturnAvatar,
-  onSelectAmbientSound,
-  onChangeAmbientVolume,
   onSaturnReaction,
   onTapPurr,
   onSleepNotice,
   inviteLocked = false,
   testerLabel = null,
   onOpenAccessGate,
+  onRankSnapshotLoaded,
 }: AssistantPanelProps) {
   const isOnline = useOnlineStatus();
   const [chatInput, setChatInput] = useState('');
@@ -153,9 +151,59 @@ export function AssistantPanel({
   const [timeframeMinutes, setTimeframeMinutes] = useState<number>(60);
   const [firstStep, setFirstStep] = useState<FirstStepBreakdown | null>(null);
   const [reflectionDraft, setReflectionDraft] = useState('');
+  const [voiceStudioOpen, setVoiceStudioOpen] = useState(false);
   const [reflectionSaved, setReflectionSaved] = useState(false);
   const [comebackDismissed, setComebackDismissed] = useState(false);
+  const [rankReport, setRankReport] = useState<RankAnalysisReport | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isOnline) return;
+    let active = true;
+    void fetch('/api/orbiter/summary', { cache: 'no-store', credentials: 'same-origin' })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return (await res.json()) as {
+          ok?: boolean;
+          weekCountdown?: OrbitWeekCountdown;
+          standings?: OrbitRaceStanding[];
+          selfLibraryId?: string | null;
+          rivals?: Array<{ name: string; xp: number }>;
+          selfXpSummary?: XpSummaryPayload | null;
+        };
+      })
+      .then((data) => {
+        if (!active || !data?.ok || !data.selfXpSummary) {
+          if (active) {
+            setRankReport(null);
+            onRankSnapshotLoaded?.(null);
+          }
+          return;
+        }
+        const myStanding = Array.isArray(data.standings)
+          ? data.standings.find((s) => s.entry.libraryId === data.selfLibraryId) ?? null
+          : null;
+        const report = buildRankAnalysisReport({
+          xpSummary: data.selfXpSummary,
+          fallbackSeasonXp: data.selfXpSummary.seasonXp,
+          weeklyXp: myStanding?.weeklyXp ?? 0,
+          orbitRank: myStanding?.rank ?? null,
+          orbitDivision: myStanding?.division ?? 'Open Orbit',
+          seasonCountdownLabel: getSeasonCountdown().label,
+          weekCountdownLabel: data.weekCountdown?.label ?? 'Weekly reset',
+          topRival: Array.isArray(data.rivals) && data.rivals.length > 0 ? data.rivals[0] : null,
+          openGapsCount: context.openGaps?.length ?? 0,
+        });
+        setRankReport(report);
+        onRankSnapshotLoaded?.(report.snapshot);
+      })
+      .catch(() => {
+        // Offline or unreachable — leave local fallback active silently
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOnline, context.openGaps?.length, onRankSnapshotLoaded]);
 
   const activeOrb = isSpeaking || isBusyVoice || isChatting || isGeneratingPlan;
   const saturnState: 'idle' | 'thinking' | 'speaking' =
@@ -454,6 +502,49 @@ export function AssistantPanel({
             </div>
           )}
 
+          {/* Compact Rank Analyst & Gap-Fill Tools Strip */}
+          <div
+            data-testid="saturn-rank-analyst-strip"
+            className="mb-3 rounded-2xl bg-[#F4EFE4] dark:bg-[#161B25] border border-[#BFAD85]/40 dark:border-[#D9B568]/20 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5"
+          >
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6E6050] dark:text-[#D9B568]">
+                Saturn Rank Analyst
+              </p>
+              <p className="text-[12px] font-mono text-[#1C261F] dark:text-[#EFE6D8] truncate">
+                {rankReport
+                  ? `${rankReport.snapshot.todayXp}/${rankReport.snapshot.dailyCap} XP today · ${rankReport.snapshot.batchTitle} (${rankReport.snapshot.seasonXp} XP) · Legacy Lv.${rankReport.snapshot.legacyLevel}${rankReport.snapshot.orbitRank ? ` · Orbit #${rankReport.snapshot.orbitRank}` : ''}`
+                  : 'Sign in with your Library ID for live 160 XP/day & Orbit Race analysis.'}
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={isChatting}
+                data-testid="saturn-analyze-rank-btn"
+                onClick={() => {
+                  onTapSfx?.();
+                  onSendChat('Analyze my current rank, daily 160 XP cap remaining, Legacy Level, and next best move.');
+                }}
+                className="min-h-[38px] px-3 rounded-xl bg-[#1D4A2E] text-[#FAF6EE] dark:bg-[#D9B568] dark:text-[#17110A] text-[12px] font-semibold cursor-pointer disabled:opacity-55 whitespace-nowrap"
+              >
+                Analyze Rank
+              </button>
+              <button
+                type="button"
+                disabled={isChatting}
+                data-testid="saturn-fill-gaps-btn"
+                onClick={() => {
+                  onTapSfx?.();
+                  onSendChat('Suggest blocks to fill my open gaps today while respecting my working-day hours and wind-down cutoff.');
+                }}
+                className="min-h-[38px] px-3 rounded-xl bg-white dark:bg-[#1E222A] border border-[#BFAD85]/45 dark:border-white/12 text-[#1C261F] dark:text-[#E8DFD2] text-[12px] font-semibold cursor-pointer disabled:opacity-55 whitespace-nowrap"
+              >
+                Fill My Gaps
+              </button>
+            </div>
+          </div>
+
           {messages.length === 0 ? (
             <div className="my-auto max-w-[460px] mx-auto text-center py-8 flex flex-col items-center gap-3">
               <SaturnAvatar
@@ -474,7 +565,7 @@ export function AssistantPanel({
                 {formatPersonalizedGreeting(context.userName)}.
               </p>
               <p className="text-[13.5px] leading-relaxed text-[#4F4337] dark:text-[#B9AFA2]">
-                I&apos;m Saturn, an AI companion and gentle mentor living in The Library. I read your real shelves, timetable, and working-day hours—and can add tasks, pin goals, or reschedule conflicts when you ask.
+                I&apos;m Saturn, an AI companion and gentle mentor living in Task Library. I read your real shelves, timetable, and working-day hours—and can add tasks, pin goals, or reschedule conflicts when you ask.
               </p>
             </div>
           ) : (
@@ -716,170 +807,125 @@ export function AssistantPanel({
           <p className="pt-2 border-t border-[#8E6747]/15 dark:border-white/10 text-[11px] leading-snug text-[#6E6050] dark:text-[#9A8F82]">
             Tap Saturn&apos;s avatar directly above anytime for mood reactions and purrs.
           </p>
-
-          {/* Offline Ambient Soundscape Mixer */}
-          <div className="flex flex-col gap-2 pt-2.5 border-t border-[#8E6747]/15 dark:border-white/10">
-            <div className="flex items-center justify-between gap-2">
-              <span className="catalog-kicker inline-flex items-center gap-1.5">
-                <Waves className="w-3 h-3" aria-hidden="true" />
-                <span>Ambience</span>
-              </span>
-              {!soundEnabled && (
-                <span className="text-[10.5px] font-medium text-[#9E3122] dark:text-[#F08A77]">
-                  Muted in Profile
-                </span>
-              )}
-            </div>
-            <div
-              className="grid grid-cols-3 gap-1.5"
-              role="group"
-              aria-label="Ambient soundscape"
-              data-testid="ambient-sound-picker"
-            >
-              {AMBIENT_SOUNDS.map((snd) => {
-                const active = ambientSound === snd.id;
-                return (
-                  <button
-                    key={snd.id}
-                    type="button"
-                    data-testid={`ambient-${snd.id}`}
-                    aria-pressed={active}
-                    title={snd.hint}
-                    onClick={() => onSelectAmbientSound?.(snd.id)}
-                    className={`min-h-[36px] px-2 rounded-xl text-[11.5px] font-semibold cursor-pointer ${
-                      active ? 'library-blue-btn-active' : 'library-blue-btn'
-                    }`}
-                  >
-                    {snd.label}
-                  </button>
-                );
-              })}
-            </div>
-            {ambientSound !== 'off' && (
-              <div className="flex items-center gap-2.5 pt-0.5">
-                <Volume2 className="w-3.5 h-3.5 text-[#174026] dark:text-[#EAC572] shrink-0" aria-hidden="true" />
-                <input
-                  type="range"
-                  aria-label="Ambient sound volume"
-                  data-testid="ambient-volume-slider"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={ambientVolume}
-                  onChange={(e) => onChangeAmbientVolume?.(Number(e.target.value))}
-                  className="flex-1 accent-[#174026] dark:accent-[#EAC572] cursor-pointer"
-                />
-                <span className="font-mono text-[10.5px] tabular-nums text-[#5C4E3F] dark:text-[#BEB09B] w-8 text-right">
-                  {Math.round(ambientVolume * 100)}%
-                </span>
-              </div>
-            )}
-          </div>
         </section>
 
         <section
-          aria-label="Voice briefings"
-          className="themed-card rounded-2xl p-4 sm:p-5 flex flex-col gap-3.5"
+          aria-label="Voice and style settings"
+          className="themed-card rounded-2xl overflow-hidden"
         >
-          <div>
-            <h2 className="font-display text-[20px] font-semibold text-[#151F19] dark:text-[#FAF3E8] leading-tight">
-              Voice Briefings
-            </h2>
-            <p className="text-[12px] text-[#6E6050] dark:text-[#A99F92] mt-0.5">
-              Listen to your schedule hands-free
-            </p>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              disabled={isBusyVoice || isChatting}
-              onClick={onBriefing}
-              className="min-h-[42px] px-3 rounded-xl bg-[#F4EFE4] dark:bg-[#1E222A] border border-[#BFAD85]/48 dark:border-[#D9B568]/22 hover:bg-[#EAE2D2] dark:hover:bg-[#262B35] disabled:opacity-55 text-[12.5px] font-semibold text-[#1C261F] dark:text-[#F0E6D8] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
-            >
-              <Volume2 className="w-3.5 h-3.5 text-[#1D4A2E] dark:text-[#D9B568] shrink-0" aria-hidden="true" />
-              <span>Saturn&apos;s Note</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={isBusyVoice || isChatting}
-              onClick={onNextTask}
-              className="min-h-[42px] px-3 rounded-xl bg-[#F4EFE4] dark:bg-[#1E222A] border border-[#BFAD85]/48 dark:border-[#D9B568]/22 hover:bg-[#EAE2D2] dark:hover:bg-[#262B35] disabled:opacity-55 text-[12.5px] font-semibold text-[#1C261F] dark:text-[#F0E6D8] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
-            >
-              <ArrowRight className="w-3.5 h-3.5 text-[#1D4A2E] dark:text-[#D9B568] shrink-0" aria-hidden="true" />
-              <span>Next Block</span>
-            </button>
-          </div>
-
-          <div className="pt-3 border-t border-[#8E6747]/14 dark:border-white/10 flex flex-col gap-1.5">
-            <span className="catalog-kicker">
-              Style
-            </span>
-            <div
-              className="grid grid-cols-2 gap-1.5"
-              role="group"
-              aria-label="Saturn style"
-              data-testid="saturn-style-group"
-            >
-              {(
-                [
-                  { id: 'buddy' as const, label: 'Buddy', hint: 'Playful' },
-                  { id: 'mentor' as const, label: 'Mentor', hint: 'Calm, direct' },
-                ]
-              ).map((opt) => {
-                const selected = saturnStyle === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    data-testid={`saturn-style-${opt.id}`}
-                    aria-pressed={selected}
-                    onClick={() => {
-                      onTapSfx?.();
-                      onSelectSaturnStyle(opt.id);
-                    }}
-                    className={`min-h-[42px] px-2.5 py-1.5 rounded-xl text-left flex flex-col justify-center leading-tight cursor-pointer ${
-                      selected ? 'library-blue-btn-active' : 'library-blue-btn'
-                    }`}
-                  >
-                    <span className="text-[12px] font-semibold">{opt.label}</span>
-                    <span className={`text-[10px] mt-0.5 ${selected ? 'opacity-85' : 'text-[#6E6050] dark:text-[#A99F92]'}`}>
-                      {opt.hint}
-                    </span>
-                  </button>
-                );
-              })}
+          <button
+            type="button"
+            data-testid="saturn-voice-style-toggle"
+            aria-expanded={voiceStudioOpen}
+            onClick={() => setVoiceStudioOpen((prev) => !prev)}
+            className="w-full px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-black/[0.02] dark:hover:bg-white/[0.03] transition-colors"
+          >
+            <div className="min-w-0">
+              <h2 className="font-display text-[18px] font-semibold text-[#151F19] dark:text-[#FAF3E8] leading-tight">
+                Voice &amp; Style
+              </h2>
+              <p className="text-[11.5px] text-[#6E6050] dark:text-[#A99F92] mt-0.5 capitalize truncate">
+                {saturnStyle} · {voicePreset} voice
+              </p>
             </div>
-          </div>
+            <ChevronDown
+              className={`w-4 h-4 text-[#6E6050] dark:text-[#A99F92] shrink-0 transition-transform duration-200 ${
+                voiceStudioOpen ? 'rotate-180' : ''
+              }`}
+              aria-hidden="true"
+            />
+          </button>
 
-          <div className="pt-3 border-t border-[#8E6747]/14 dark:border-white/10 flex flex-col gap-1.5">
-            <span className="catalog-kicker">
-              Voice Tone
-            </span>
-            <div
-              className="grid grid-cols-3 gap-1.5"
-              role="group"
-              aria-label="Soft voice preset"
-            >
-              {VOICE_PRESETS.map((preset) => {
-                const selected = voicePreset === preset.id;
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() => onSelectVoicePreset(preset.id)}
-                    className={`min-h-[38px] px-2 rounded-xl text-[12px] font-semibold cursor-pointer ${
-                      selected ? 'library-blue-btn-active' : 'library-blue-btn'
-                    }`}
-                  >
-                    {preset.label}
-                  </button>
-                );
-              })}
+          {voiceStudioOpen && (
+            <div className="px-4 sm:px-5 pb-4 sm:pb-5 pt-2 border-t border-[#8E6747]/14 dark:border-white/10 flex flex-col gap-3.5">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={isBusyVoice || isChatting}
+                  onClick={onBriefing}
+                  className="min-h-[40px] px-3 rounded-xl bg-[#F4EFE4] dark:bg-[#1E222A] border border-[#BFAD85]/48 dark:border-[#D9B568]/22 hover:bg-[#EAE2D2] dark:hover:bg-[#262B35] disabled:opacity-55 text-[12px] font-semibold text-[#1C261F] dark:text-[#F0E6D8] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+                >
+                  <Volume2 className="w-3.5 h-3.5 text-[#1D4A2E] dark:text-[#D9B568] shrink-0" aria-hidden="true" />
+                  <span>Saturn&apos;s Note</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isBusyVoice || isChatting}
+                  onClick={onNextTask}
+                  className="min-h-[40px] px-3 rounded-xl bg-[#F4EFE4] dark:bg-[#1E222A] border border-[#BFAD85]/48 dark:border-[#D9B568]/22 hover:bg-[#EAE2D2] dark:hover:bg-[#262B35] disabled:opacity-55 text-[12px] font-semibold text-[#1C261F] dark:text-[#F0E6D8] inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+                >
+                  <ArrowRight className="w-3.5 h-3.5 text-[#1D4A2E] dark:text-[#D9B568] shrink-0" aria-hidden="true" />
+                  <span>Next Block</span>
+                </button>
+              </div>
+
+              <div className="pt-3 border-t border-[#8E6747]/14 dark:border-white/10 flex flex-col gap-1.5">
+                <span className="catalog-kicker">Style</span>
+                <div
+                  className="grid grid-cols-2 gap-1.5"
+                  role="group"
+                  aria-label="Saturn style"
+                  data-testid="saturn-style-group"
+                >
+                  {(
+                    [
+                      { id: 'buddy' as const, label: 'Buddy', hint: 'Playful' },
+                      { id: 'mentor' as const, label: 'Mentor', hint: 'Calm, direct' },
+                    ]
+                  ).map((opt) => {
+                    const selected = saturnStyle === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`saturn-style-${opt.id}`}
+                        aria-pressed={selected}
+                        onClick={() => {
+                          onTapSfx?.();
+                          onSelectSaturnStyle(opt.id);
+                        }}
+                        className={`min-h-[40px] px-2.5 py-1.5 rounded-xl text-left flex flex-col justify-center leading-tight cursor-pointer ${
+                          selected ? 'library-blue-btn-active' : 'library-blue-btn'
+                        }`}
+                      >
+                        <span className="text-[12px] font-semibold">{opt.label}</span>
+                        <span className={`text-[10px] mt-0.5 ${selected ? 'opacity-85' : 'text-[#6E6050] dark:text-[#A99F92]'}`}>
+                          {opt.hint}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-[#8E6747]/14 dark:border-white/10 flex flex-col gap-1.5">
+                <span className="catalog-kicker">Voice Tone</span>
+                <div
+                  className="grid grid-cols-3 gap-1.5"
+                  role="group"
+                  aria-label="Soft voice preset"
+                >
+                  {VOICE_PRESETS.map((preset) => {
+                    const selected = voicePreset === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => onSelectVoicePreset(preset.id)}
+                        className={`min-h-[36px] px-2 rounded-xl text-[12px] font-semibold cursor-pointer ${
+                          selected ? 'library-blue-btn-active' : 'library-blue-btn'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
-          </div>
+          )}
         </section>
 
         <section

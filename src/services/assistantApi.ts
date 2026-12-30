@@ -151,7 +151,7 @@ async function postJson<TResponse>(url: string, body: unknown): Promise<TRespons
         );
       }
       if (response.status === 403) {
-        throw new Error('Please open The Library from its official link and try again.');
+        throw new Error('Please open Task Library from its official link and try again.');
       }
       if (response.status === 413) {
         throw new Error('That message is a bit long. Please shorten it and try again.');

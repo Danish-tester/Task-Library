@@ -7,9 +7,11 @@ import type {
 } from '../types/assistant';
 import {
   SHELF_ACCENT_OPTIONS,
+  formatTime12h,
   isValidTime24,
   type TaskMetaOptions,
 } from '../utils/schedule';
+import { parseQuickAddText } from '../utils/quickAddParser';
 import { PINNED_ROUTINE_SHELF_ID } from '../utils/timetable';
 import { OverlaySheet } from './OverlaySheet';
 import { SaturnAvatar } from './SaturnAvatar';
@@ -212,6 +214,7 @@ export function QuickAddDrawer({
     onAddTask(cleanedTitle.slice(0, 96), time, targetShelfId, {
       estimatedMinutes: duration,
       recurrence,
+      customWeekdays: recurrence === 'custom' ? customDays : undefined,
       phase,
       priority: 'normal',
       notes: notes.trim().slice(0, 240) || undefined,
@@ -399,11 +402,42 @@ export function QuickAddDrawer({
                   }}
                   placeholder={
                     tab === 'primary'
-                      ? 'e.g. Read 20 pages of technical book'
-                      : 'e.g. Reply to project emails'
+                      ? 'e.g. Read 20 pages daily 7am 30m'
+                      : 'e.g. Revise maths tomorrow 7pm 45m'
                   }
                   className="themed-input w-full min-h-[44px] px-3.5 rounded-xl text-[14.5px]"
                 />
+                {(() => {
+                  const preview = parseQuickAddText(title);
+                  if (preview.matchedTokens.length === 0) return null;
+                  const summaryParts: string[] = [preview.title];
+                  if (preview.dayHint) summaryParts.push(preview.dayHint);
+                  if (preview.time24) summaryParts.push(formatTime12h(preview.time24));
+                  if (preview.durationMinutes) summaryParts.push(`${preview.durationMinutes}m`);
+                  if (preview.recurrence) summaryParts.push(preview.recurrence);
+                  return (
+                    <div
+                      data-testid="quick-add-nl-preview"
+                      className="mt-2 rounded-xl bg-[#EFE8DA]/80 dark:bg-[#1E222A] border border-[#1D4A2E]/20 dark:border-[#D9B568]/25 px-3 py-2 flex items-center justify-between gap-2 text-[12px]"
+                    >
+                      <span className="text-[#3E3328] dark:text-[#E8DFD2] truncate">
+                        Preview: <span className="font-semibold">{summaryParts.join(' · ')}</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTitle(preview.title);
+                          if (preview.time24) setTime(preview.time24);
+                          if (preview.durationMinutes) setDuration(preview.durationMinutes);
+                          if (preview.recurrence) setRecurrence(preview.recurrence);
+                        }}
+                        className="min-h-[34px] px-2.5 rounded-lg bg-[#1D4A2E] text-[#FAF6EE] dark:bg-[#D9B568] dark:text-[#17110A] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Apply
+                      </button>
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="grid grid-cols-2 gap-3">

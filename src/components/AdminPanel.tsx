@@ -123,7 +123,6 @@ interface TesterSnapshot {
     focusPeak: string;
     saturnStyle: string;
     saturnAvatar?: string;
-    ambientSound?: string;
     batchTitle?: string;
     xp?: number;
     activeStreak?: number;
@@ -151,6 +150,13 @@ interface AdminAccountRow extends PublicLeaderboardEntry {
   activeSessionsCount: number;
   createdAt: string;
   lastLoginAt: string;
+  fairPlayFlags?: Array<{
+    id: string;
+    code: string;
+    title: string;
+    detail: string;
+    at: string;
+  }>;
 }
 
 interface SaturnAnalytics {
@@ -161,7 +167,6 @@ interface SaturnAnalytics {
   avgChatDepth: number;
   styleSplit: { buddy: number; mentor: number };
   avatarDistribution: Record<string, number>;
-  ambientSoundCounts: Record<string, number>;
   recentMessages: Array<{
     testerKey: string;
     userName: string;
@@ -211,6 +216,7 @@ interface WebsiteStatus {
   leaderboardStats: {
     totalMembers: number;
     totalXp: number;
+    totalFairPlayFlags?: number;
     champion: { libraryId: string; name: string; xp: number; batchTitle: string } | null;
     batchCounts: Record<BatchId, number>;
     dynamicThresholds?: DynamicBatchThresholds;
@@ -729,7 +735,7 @@ export default function AdminPanel() {
                 Command Console
               </h1>
               <p className="text-[12.5px] text-[#6E6050] dark:text-[#9A8F82]">
-                The Library · Private Organizer Access
+                Task Library · Private Organizer Access
               </p>
             </div>
           </div>
@@ -841,7 +847,7 @@ export default function AdminPanel() {
             className="inline-flex items-center justify-center gap-1.5 text-[12.5px] font-semibold text-[#5C4939] dark:text-[#B9AFA2] hover:underline pt-2 border-t border-[#8E6747]/15 dark:border-white/10"
           >
             <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Back to The Library</span>
+            <span>Back to Task Library</span>
           </a>
         </div>
       </div>
@@ -870,7 +876,7 @@ export default function AdminPanel() {
           </span>
           <div className="min-w-0">
             <p className="font-display text-[17px] font-semibold leading-tight truncate">
-              The Library
+              Task Library
             </p>
             <p className="text-[10.5px] font-mono uppercase tracking-[0.12em] text-[#6E6050] dark:text-[#9A8F82]">
               Admin Console
@@ -1216,9 +1222,16 @@ export default function AdminPanel() {
                               {entry.libraryId || 'Preview Snapshot'} · {formatRelativeTime(entry.lastActiveAt)}
                             </p>
                           </div>
-                          <span className="shrink-0 rounded-lg bg-[#E7F2EB] dark:bg-[#193024] text-[#1D4A2E] dark:text-[#6EE09A] px-2 py-1 text-[11px] font-mono font-semibold tabular-nums">
-                            {acc ? `${acc.batchTitle} · ${acc.xp.toLocaleString()} XP` : `${pct}% done`}
-                          </span>
+                          <div className="flex flex-col items-end gap-1 shrink-0">
+                            <span className="rounded-lg bg-[#E7F2EB] dark:bg-[#193024] text-[#1D4A2E] dark:text-[#6EE09A] px-2 py-1 text-[11px] font-mono font-semibold tabular-nums">
+                              {acc ? `${acc.batchTitle} · ${acc.xp.toLocaleString()} XP` : `${pct}% done`}
+                            </span>
+                            {acc && (acc.fairPlayWarningCount ?? 0) > 0 && (
+                              <span className="rounded-md bg-[#F8E4DE] dark:bg-[#46211A] text-[#A63A2B] dark:text-[#F2A391] px-1.5 py-0.5 text-[10px] font-mono font-semibold tabular-nums">
+                                {acc.fairPlayWarningCount} flag{acc.fairPlayWarningCount === 1 ? '' : 's'}
+                              </span>
+                            )}
+                          </div>
                         </div>
                         <div className="rounded-xl bg-[#F6EFE2] dark:bg-[#1C222D] px-3 py-2 flex items-start gap-2">
                           <Target className="w-3.5 h-3.5 mt-0.5 text-[#1D4A2E] dark:text-[#D9B568] shrink-0" aria-hidden="true" />
@@ -1278,7 +1291,7 @@ export default function AdminPanel() {
                 </div>
               </section>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="rounded-2xl bg-[#FFFDF8] dark:bg-[#151A22] border border-[#8E6747]/20 dark:border-white/10 p-4">
                   <h2 className="font-display text-[17px] font-semibold mb-3">Buddy vs Mentor Split</h2>
                   <div className="flex flex-col gap-2 text-[12.5px] font-mono tabular-nums">
@@ -1299,21 +1312,6 @@ export default function AdminPanel() {
                       <span className="text-[#6E6050] dark:text-[#9A8F82] font-sans">No data yet</span>
                     ) : (
                       Object.entries(overview?.saturnAnalytics.avatarDistribution ?? {}).map(([k, v]) => (
-                        <div key={k} className="flex justify-between capitalize">
-                          <span>{k}</span>
-                          <span>{v}</span>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-                <div className="rounded-2xl bg-[#FFFDF8] dark:bg-[#151A22] border border-[#8E6747]/20 dark:border-white/10 p-4">
-                  <h2 className="font-display text-[17px] font-semibold mb-3">Ambient Sounds</h2>
-                  <div className="flex flex-col gap-1.5 text-[12.5px] font-mono tabular-nums">
-                    {Object.entries(overview?.saturnAnalytics.ambientSoundCounts ?? {}).length === 0 ? (
-                      <span className="text-[#6E6050] dark:text-[#9A8F82] font-sans">No data yet</span>
-                    ) : (
-                      Object.entries(overview?.saturnAnalytics.ambientSoundCounts ?? {}).map(([k, v]) => (
                         <div key={k} className="flex justify-between capitalize">
                           <span>{k}</span>
                           <span>{v}</span>
@@ -1383,6 +1381,9 @@ export default function AdminPanel() {
                     </h2>
                     <p className="text-[12.5px] text-[#6E6050] dark:text-[#9A8F82] mt-0.5">
                       Top batches scale dynamically with community XP. Season resets archive the Top 3 champions while keeping all-time XP and accounts intact.
+                      {typeof ws?.leaderboardStats.totalFairPlayFlags === 'number' && (
+                        <> · Fair-play flags: <strong className="font-mono tabular-nums">{ws.leaderboardStats.totalFairPlayFlags}</strong></>
+                      )}
                     </p>
                   </div>
                   <button
@@ -1506,7 +1507,14 @@ export default function AdminPanel() {
                             {m.rank === 1 ? '👑 #1' : `#${m.rank}`}
                           </td>
                           <td className="px-4 py-3">
-                            <p className="font-semibold leading-tight">{m.name}</p>
+                            <p className="font-semibold leading-tight inline-flex items-center gap-1.5">
+                              <span>{m.name}</span>
+                              {(m.fairPlayWarningCount ?? 0) > 0 && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#F8E4DE] dark:bg-[#46211A] text-[#A63A2B] dark:text-[#F2A391] font-mono text-[10px] font-semibold tabular-nums">
+                                  {m.fairPlayWarningCount} flag{m.fairPlayWarningCount === 1 ? '' : 's'}
+                                </span>
+                              )}
+                            </p>
                             <p className="font-mono text-[11px] text-[#6E6050] dark:text-[#9A8F82]">{m.libraryId}</p>
                           </td>
                           <td className="px-4 py-3 text-[12px] font-semibold">
@@ -1832,6 +1840,19 @@ export default function AdminPanel() {
                       </p>
                     </div>
                   </div>
+
+                  {(selectedUser.account?.fairPlayFlags?.length ?? 0) > 0 && (
+                    <div className="rounded-xl bg-[#FFF5F2] dark:bg-[#331B17] border border-[#A63A2B]/25 p-3.5 text-[12px] flex flex-col gap-1.5">
+                      <p className="font-semibold text-[#A63A2B] dark:text-[#F2A391]">
+                        Fair-Play Flags ({selectedUser.account?.fairPlayFlags?.length})
+                      </p>
+                      {(selectedUser.account?.fairPlayFlags ?? []).slice(0, 5).map((flag, i) => (
+                        <p key={`${flag.id}-${i}`} className="text-[#5C4939] dark:text-[#E5CFC9] leading-snug">
+                          <span className="font-mono text-[10.5px] opacity-80">{flag.code}</span> · {flag.detail}
+                        </p>
+                      ))}
+                    </div>
+                  )}
 
                   {selectedUser.snapshot?.workSchedule && (
                     <div className="rounded-xl bg-[#FAF6EE] dark:bg-[#19202C] p-3.5 text-[12.5px]">

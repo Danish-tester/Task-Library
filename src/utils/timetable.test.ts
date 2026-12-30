@@ -289,13 +289,27 @@ test('applyBlueprintWithPlacement routes primary goals to Timetable and secondar
 test('loadHydratedState and rolloverHydratedState re-sync Pinned Routine on a new day', () => {
   const storage = createMemoryStorage();
   const initial = loadHydratedState(storage, '2026-12-24');
-  assert.equal(initial.shelves[0].id, PINNED_ROUTINE_SHELF_ID);
-  assert.ok((initial.pinnedGoals ?? []).length > 0);
+  assert.equal(initial.shelves.length, 0);
+  assert.equal(initial.tasks.length, 0);
+  assert.equal((initial.pinnedGoals ?? []).length, 0);
 
-  const firstGoalId = initial.pinnedGoals[0].id;
-  const updatedGoals = togglePinnedGoalDate(initial.pinnedGoals, firstGoalId, '2026-12-24');
+  const firstGoal = createPinnedGoal({
+    title: 'Morning Reading',
+    time: '08:00',
+    durationMinutes: 30,
+    goalTag: 'Focus',
+    recurrence: 'daily',
+    createdDateIso: '2026-12-24',
+  });
+  const synced = syncPinnedRoutineShelf(initial.shelves, initial.tasks, [firstGoal], '2026-12-24');
+  assert.equal(synced.shelves[0].id, PINNED_ROUTINE_SHELF_ID);
+
+  const firstGoalId = firstGoal.id;
+  const updatedGoals = togglePinnedGoalDate([firstGoal], firstGoalId, '2026-12-24');
   const nextState = {
     ...initial,
+    shelves: synced.shelves,
+    tasks: synced.tasks,
     pinnedGoals: updatePinnedGoal(updatedGoals, firstGoalId, { title: 'Updated Goal' }),
   };
 

@@ -117,6 +117,17 @@ export function PlannerBoard({
     () => detectScheduleIssues(tasks, shelves, now, workSchedule),
     [tasks, shelves, now, workSchedule],
   );
+  const plannedVsActual = useMemo(() => {
+    let planned = 0;
+    let actual = 0;
+    for (const block of timeline.busyBlocks) {
+      const dur = Math.max(15, block.endMinutes - block.startMinutes);
+      planned += dur;
+      if (block.status === 'completed') actual += dur;
+    }
+    const pct = planned > 0 ? Math.min(100, Math.round((actual / planned) * 100)) : 0;
+    return { planned, actual, pct };
+  }, [timeline.busyBlocks]);
   const workSummary = useMemo(
     () => computeDailyFreeSummary(workSchedule, now),
     [workSchedule, now],
@@ -254,6 +265,27 @@ export function PlannerBoard({
 
           {healthOpen && (
             <div id="schedule-health-body" className="p-4 sm:px-5 flex flex-col gap-3.5">
+              {/* Planned vs Actual Summary Bar */}
+              <div
+                data-testid="timetable-planned-vs-actual"
+                className="rounded-xl bg-[#FAF4E8]/85 dark:bg-[#11151B] border border-[#8E6747]/16 dark:border-white/10 p-3 flex flex-col gap-1.5"
+              >
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="font-semibold text-[#1C261F] dark:text-[#F4ECE0]">
+                    Planned vs Actual (Today)
+                  </span>
+                  <span className="font-mono font-semibold text-[#1D4A2E] dark:text-[#6BCB92] tabular-nums">
+                    {formatDurationCompact(plannedVsActual.actual)} / {formatDurationCompact(plannedVsActual.planned)} ({plannedVsActual.pct}%)
+                  </span>
+                </div>
+                <div className="h-2 rounded-full bg-[#E6DDD0] dark:bg-white/10 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-[#1D4A2E] dark:bg-[#4FA975] transition-[width] duration-300"
+                    style={{ width: `${plannedVsActual.pct}%` }}
+                  />
+                </div>
+              </div>
+
               {/* Visual Day Gap Bar: Empty Free Sections vs Filled Task Points */}
               <div
                 data-testid="schedule-health-gap-bar"

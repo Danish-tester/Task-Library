@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 
 export interface LimitConfig {
@@ -77,10 +78,42 @@ export function getLimitConfig(): LimitConfig {
   };
 }
 
+let resolvedDataDirCache: string | null = null;
+
+function isWritableDir(candidate: string): boolean {
+  try {
+    fs.mkdirSync(candidate, { recursive: true, mode: 0o700 });
+    fs.accessSync(candidate, fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function getDataDir(): string {
-  return process.env.DATA_DIR
-    ? path.resolve(process.env.DATA_DIR)
-    : path.resolve(process.cwd(), 'data');
+  if (resolvedDataDirCache) return resolvedDataDirCache;
+  const candidates = [
+    process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : null,
+    path.resolve(process.cwd(), 'data'),
+    path.join(os.tmpdir(), 'task-library-data'),
+  ].filter((c): c is string => Boolean(c));
+
+  for (const candidate of candidates) {
+    if (isWritableDir(candidate)) {
+      if (process.env.DATA_DIR && candidate !== path.resolve(process.env.DATA_DIR)) {
+        console.warn(
+          `[storage] DATA_DIR (${process.env.DATA_DIR}) is not writable; falling back to ${candidate}`,
+        );
+      }
+      resolvedDataDirCache = candidate;
+      return candidate;
+    }
+  }
+
+  // Last resort return (caller will surface filesystem error if even tmpdir fails)
+  const fallback = candidates[candidates.length - 1] ?? path.resolve(process.cwd(), 'data');
+  resolvedDataDirCache = fallback;
+  return fallback;
 }
 
 export function getStorePath(): string {

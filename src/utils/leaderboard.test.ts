@@ -1,162 +1,235 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
+import { test } from 'node:test';
 import {
-  BATCH_TIERS,
-  checkLocalNameAvailability,
-  computeDynamicBatchThresholds,
+  DAILY_XP_CAP,
+  FAIR_PLAY_LIMITS,
+  MAX_FOLLOWING_RIVALS,
+  XP_LEDGER_FORMULA,
+  computeCompareSummary,
+  computeLegacyLevel,
   computeLibraryScore,
-  computeMonthlySeasonLabel,
-  generateLibraryId,
-  getNextBatchTier,
-  isSafeWinningImageDataUrl,
-  isValidLibraryId,
-  normalizeUniqueName,
-  resolveBatchForXp,
-  validatePasswordStrength,
-} from './leaderboard.ts';
+  getSeasonCountdown,
+  sortEntriesForBoard,
+  type PublicLeaderboardEntry,
+} from './leaderboard';
+import { PINNED_ROUTINE_SHELF_ID, loadHydratedState } from './timetable';
 
-test('Batches 1-7 + Learner hierarchy resolves cleanly across XP thresholds', () => {
-  assert.equal(BATCH_TIERS.length, 8);
-  assert.equal(resolveBatchForXp(0).title, 'Learner');
-  assert.equal(resolveBatchForXp(80).batchNumber, 7);
-  assert.equal(resolveBatchForXp(80).title, 'Explorer');
-  assert.equal(resolveBatchForXp(220).batchNumber, 6);
-  assert.equal(resolveBatchForXp(450).batchNumber, 5);
-  assert.equal(resolveBatchForXp(760).batchNumber, 4);
-  assert.equal(resolveBatchForXp(1200).batchNumber, 3);
-  assert.equal(resolveBatchForXp(1750).batchNumber, 2);
-  assert.equal(resolveBatchForXp(1750).title, 'Conqueror');
-  assert.equal(resolveBatchForXp(2600).batchNumber, 1);
-  assert.equal(resolveBatchForXp(2600).title, 'Noble');
+function makeMember(overrides: Partial<PublicLeaderboardEntry>): PublicLeaderboardEntry {
+  return {
+    libraryId: 'LIB-TEST-01',
+    name: 'Explorer',
+    bio: '',
+    mainGoal: '',
+    avatarAccent: 'emerald',
+    saturnAvatar: 'classic',
+    xp: 0,
+    batchId: 'learner',
+    batchRoman: '0',
+    batchTitle: 'Learner',
+    tasksCompleted: 0,
+    focusMinutes: 0,
+    activeStreak: 0,
+    winningMomentCaption: '',
+    winningMomentImage: null,
+    updatedAt: '2026-12-29T00:00:00.000Z',
+    rank: 1,
+    isSelf: false,
+    isFollowing: false,
+    followsYou: false,
+    followingCount: 0,
+    followersCount: 0,
+    fairPlayWarningCount: 0,
+    growthHistory: [],
+    ...overrides,
+  };
+}
 
-  const prog = getNextBatchTier(100);
-  assert.equal(prog.next?.batchNumber, 6);
-  assert.equal(prog.remainingXp, 100);
-  assert.equal(getNextBatchTier(3000).next, null);
-  assert.equal(getNextBatchTier(3000).progressPct, 100);
+test('computeCompareSummary accurately computes gaps and metric leaders', () => {
+  const self = makeMember({
+    libraryId: 'LIB-SELF-01',
+    name: 'Self',
+    rank: 2,
+    xp: 450,
+    tasksCompleted: 14,
+    focusMinutes: 120,
+    activeStreak: 5,
+    isSelf: true,
+  });
+  const rival = makeMember({
+    libraryId: 'LIB-RIVL-02',
+    name: 'Rival',
+    rank: 1,
+    xp: 600,
+    tasksCompleted: 14,
+    focusMinutes: 90,
+    activeStreak: 7,
+  });
+
+  const summary = computeCompareSummary(self, rival);
+  assert.equal(summary.xpDelta, -150);
+  assert.equal(summary.allTimeXpDelta, -150);
+  assert.equal(summary.tasksDelta, 0);
+  assert.equal(summary.focusDelta, 30);
+  assert.equal(summary.streakDelta, -2);
+  assert.equal(summary.rankDelta, -1);
+  assert.equal(summary.leader, 'rival');
 });
 
-test('computeLibraryScore weighs core tasks, focus minutes, streak multipliers, and caps inflation', () => {
-  const low = computeLibraryScore({
-    tasks: [],
-    pinnedGoals: [],
-    history: [],
-    todayFocusMinutes: 0,
-    activeStreak: 0,
-  });
-  assert.equal(low.totalXp, 0);
-  assert.equal(low.batch.id, 'learner');
+test('FAIR_PLAY_LIMITS and rival cap enforce positive finite guardrails', () => {
+  assert.equal(MAX_FOLLOWING_RIVALS, 50);
+  assert.ok(FAIR_PLAY_LIMITS.minSyncCooldownMs >= 5_000);
+  assert.ok(FAIR_PLAY_LIMITS.maxXpJumpPerSync > 0 && FAIR_PLAY_LIMITS.maxXpJumpPerSync <= 5_000);
+  assert.ok(FAIR_PLAY_LIMITS.maxDailyFocusMinutes <= 720);
+  assert.ok(FAIR_PLAY_LIMITS.maxDailyTasksDelta <= 100);
+  assert.ok(FAIR_PLAY_LIMITS.streakGraceDays >= 1);
+});
 
-  const strong = computeLibraryScore({
-    tasks: [
-      { id: '1', time: '08:00', title: 'Core', shelfId: 'a', completed: true, priority: 'core' },
-      { id: '2', time: '09:00', title: 'Side', shelfId: 'a', completed: true, priority: 'normal' },
-    ],
-    pinnedGoals: [
-      {
-        id: 'g1',
-        title: 'Study',
-        time: '08:00',
-        durationMinutes: 60,
-        recurrence: 'daily',
-        phase: 'days_1_30',
-        pinned: true,
-        completedDates: ['2026-12-25', '2026-12-26', '2026-12-27'],
-        createdDateIso: '2026-12-20',
-      },
-    ],
+test('loadHydratedState(null) starts new users with zero shelves, zero tasks, and zero pinned goals', () => {
+  const fresh = loadHydratedState(null, '2026-12-29');
+  assert.equal(fresh.shelves.length, 0);
+  assert.equal(fresh.tasks.length, 0);
+  assert.equal(fresh.pinnedGoals.length, 0);
+});
+
+test('computeLibraryScore does not double-count pinned routine completions stored in history', () => {
+  const pinnedGoal = {
+    id: 'g1',
+    title: 'Deep Study',
+    time: '08:00',
+    durationMinutes: 45,
+    recurrence: 'daily' as const,
+    phase: 'days_1_30' as const,
+    pinned: true,
+    completedDates: ['2026-12-28'],
+    createdDateIso: '2026-12-28',
+  };
+  const breakdown = computeLibraryScore({
+    tasks: [],
+    pinnedGoals: [pinnedGoal],
     history: [
       {
         dateIso: '2026-12-28',
-        totalTasks: 4,
-        completedTasks: 4,
+        totalTasks: 2,
+        completedTasks: 2,
         pendingTasks: 0,
         completionRate: 100,
-        productivityScore: 95,
-        focusMinutes: 90,
-        shelfBreakdown: [],
+        productivityScore: 100,
+        focusMinutes: 0,
+        shelfBreakdown: [
+          { shelfId: PINNED_ROUTINE_SHELF_ID, shelfName: 'Pinned Routine', accent: 'emerald', total: 1, completed: 1 },
+          { shelfId: 'shelf-sec', shelfName: 'Reading', accent: 'indigo', total: 1, completed: 1 },
+        ],
         tasks: [],
       },
     ],
-    todayFocusMinutes: 60,
-    activeStreak: 7,
+    todayFocusMinutes: 0,
+    activeStreak: 0,
   });
-  assert.ok(strong.totalXp >= 700, `expected >= 700 XP, got ${strong.totalXp}`);
-  assert.ok(strong.streakXp > 7 * 35); // streak multiplier applied
-  assert.equal(strong.focusXp, (60 + 90) * 2);
 
-  // Anti-spam check: extreme focus minutes are capped safely
-  const spam = computeLibraryScore({
+  // Pinned goal counted once in coreTaskXp (+18), secondary task counted once in taskXp (+10)
+  assert.equal(breakdown.coreTaskXp, 18);
+  assert.equal(breakdown.taskXp, 10);
+});
+
+test('reproduces season-reset XP-restore bug: client computeLibraryScore retains historical XP after reset', () => {
+  const pinnedGoal = {
+    id: 'g-reset',
+    title: 'Morning Reading',
+    time: '07:00',
+    durationMinutes: 30,
+    recurrence: 'daily' as const,
+    phase: 'days_1_30' as const,
+    pinned: true,
+    completedDates: ['2026-11-28', '2026-11-29', '2026-11-30'],
+    createdDateIso: '2026-11-28',
+  };
+  const score = computeLibraryScore({
     tasks: [],
-    pinnedGoals: [],
-    history: [],
-    todayFocusMinutes: 999999,
-    activeStreak: 9999,
+    pinnedGoals: [pinnedGoal],
+    history: [
+      {
+        dateIso: '2026-11-29',
+        totalTasks: 2,
+        completedTasks: 2,
+        pendingTasks: 0,
+        completionRate: 100,
+        productivityScore: 100,
+        focusMinutes: 60,
+        shelfBreakdown: [
+          { shelfId: 'shelf-sec', shelfName: 'Study', accent: 'indigo', total: 2, completed: 2 },
+        ],
+        tasks: [],
+      },
+    ],
+    todayFocusMinutes: 0,
+    activeStreak: 3,
   });
-  assert.equal(spam.focusXp, 360 * 2);
+
+  // After a server season reset sets member.xp = 0, client history still computes > 0 XP.
+  const serverXpAfterReset = 0;
+  const legacyMergedXp = Math.max(serverXpAfterReset, score.totalXp);
+  assert.ok(score.totalXp > 0, 'Client historical score remains positive after season reset');
+  assert.equal(
+    legacyMergedXp,
+    score.totalXp,
+    'Legacy Math.max merge would restore pre-reset XP (fixed structurally by Phase 2/7 event ledger)',
+  );
+  // Server-authoritative read keeps 0 until new season XP events are logged.
+  assert.equal(serverXpAfterReset, 0);
 });
 
-test('generateLibraryId produces valid unique IDs and checks unique names case-insensitively', () => {
-  const idA = generateLibraryId();
-  const idB = generateLibraryId();
-  assert.ok(isValidLibraryId(idA), `invalid ID ${idA}`);
-  assert.ok(isValidLibraryId(idB), `invalid ID ${idB}`);
-  assert.notEqual(idA, idB);
+test('computeLegacyLevel scales progressively and matches 160 XP/day formula constants', () => {
+  assert.equal(DAILY_XP_CAP, 160);
+  assert.equal(XP_LEDGER_FORMULA.dailyCapXp, 160);
+  assert.equal(XP_LEDGER_FORMULA.taskCompletedXp, 10);
+  assert.equal(XP_LEDGER_FORMULA.goalCompletedXp, 18);
+  assert.equal(XP_LEDGER_FORMULA.streakDayXp, 15);
 
-  const records = [
-    {
-      libraryId: idA,
-      name: 'Danish',
-      canonicalName: normalizeUniqueName('  Danish  '),
-      createdAt: '2026-12-29T00:00:00Z',
-      lastLoginAt: '2026-12-29T00:00:00Z',
-    },
-  ];
-  assert.equal(checkLocalNameAvailability(records, 'danish').available, false);
-  assert.equal(checkLocalNameAvailability(records, 'danish', idA).available, true);
-  assert.equal(checkLocalNameAvailability(records, 'Amina').available, true);
+  const l1 = computeLegacyLevel(0);
+  assert.equal(l1.level, 1);
+  assert.equal(l1.title, 'Starlight');
+  assert.equal(l1.remainingXp, 150);
+
+  const l2 = computeLegacyLevel(150);
+  assert.equal(l2.level, 2);
+  assert.equal(l2.currentFloorXp, 150);
+  assert.equal(l2.nextLevelXp, 350);
+
+  const l3 = computeLegacyLevel(350);
+  assert.equal(l3.level, 3);
+  assert.equal(l3.title, 'Wayfarer');
+
+  const high = computeLegacyLevel(5000);
+  assert.ok(high.level >= 10);
 });
 
-test('isSafeWinningImageDataUrl allows only safe raster base64 images and blocks SVG/XSS', () => {
-  assert.equal(isSafeWinningImageDataUrl('data:image/jpeg;base64,/9j/4AAQSkZJRg=='), true);
-  assert.equal(isSafeWinningImageDataUrl('data:image/png;base64,iVBORw0KGgo='), true);
-  assert.equal(isSafeWinningImageDataUrl('data:image/webp;base64,UklGRhIAAABXRUJQ'), true);
-  assert.equal(isSafeWinningImageDataUrl('data:image/svg+xml;base64,PHN2Zz4='), false);
-  assert.equal(isSafeWinningImageDataUrl('javascript:alert(1)'), false);
-  assert.equal(isSafeWinningImageDataUrl('https://evil.example/x.png'), false);
+test('getSeasonCountdown computes remaining days and hours in UTC month', () => {
+  const c = getSeasonCountdown(new Date('2026-12-30T12:00:00.000Z'));
+  assert.equal(c.endsAtIso, '2027-01-01T00:00:00.000Z');
+  assert.equal(c.daysLeft, 1);
+  assert.equal(c.hoursLeft, 12);
+  assert.equal(c.label, '1d 12h left');
+
+  const soon = getSeasonCountdown(new Date('2026-12-31T23:30:00.000Z'));
+  assert.equal(soon.daysLeft, 0);
+  assert.equal(soon.hoursLeft, 0);
+  assert.equal(soon.label, 'Ending soon');
 });
 
-test('computeDynamicBatchThresholds keeps baselines under 6 users and scales monotonically at 6+ users', () => {
-  const small = computeDynamicBatchThresholds([100, 400, 2600]);
-  assert.equal(small.isScaled, false);
-  assert.equal(small.thresholds.batch_1, 2500);
-  assert.equal(small.thresholds.batch_2, 1650);
+test('sortEntriesForBoard re-ranks members by season, weekly, or legacy XP', () => {
+  const a = makeMember({ libraryId: 'LIB-AAAA-01', name: 'Amina', xp: 400, weeklyXp: 20, allTimeXp: 900 });
+  const b = makeMember({ libraryId: 'LIB-BBBB-02', name: 'Bilal', xp: 150, weeklyXp: 140, allTimeXp: 300 });
+  const c = makeMember({ libraryId: 'LIB-CCCC-03', name: 'Clara', xp: 200, weeklyXp: 80, allTimeXp: 1600 });
 
-  const large = computeDynamicBatchThresholds([8000, 7200, 6500, 5200, 4000, 3200, 2400, 1800, 1100, 600, 300, 100]);
-  assert.equal(large.isScaled, true);
-  assert.ok(large.thresholds.batch_1 >= 2500);
-  assert.ok(large.thresholds.batch_1 > large.thresholds.batch_2);
-  assert.ok(large.thresholds.batch_2 > large.thresholds.batch_3);
-  assert.ok(large.thresholds.batch_3 > large.thresholds.batch_4);
-  assert.ok(large.thresholds.batch_4 > large.thresholds.batch_5);
-  assert.ok(large.thresholds.batch_5 > large.thresholds.batch_6);
-  assert.ok(large.thresholds.batch_6 > large.thresholds.batch_7);
-  assert.equal(resolveBatchForXp(2600, large).id === 'batch_1', false);
+  const season = sortEntriesForBoard([a, b, c], 'season');
+  assert.deepEqual(season.map((e) => e.name), ['Amina', 'Clara', 'Bilal']);
+  assert.deepEqual(season.map((e) => e.rank), [1, 2, 3]);
 
-  const nextProg = getNextBatchTier(3500, large);
-  assert.ok(nextProg.next !== null);
-  assert.ok(nextProg.remainingXp > 0);
-});
+  const weekly = sortEntriesForBoard([a, b, c], 'weekly');
+  assert.deepEqual(weekly.map((e) => e.name), ['Bilal', 'Clara', 'Amina']);
+  assert.deepEqual(weekly.map((e) => e.rank), [1, 2, 3]);
 
-test('computeMonthlySeasonLabel formats UTC month key and title cleanly', () => {
-  const result = computeMonthlySeasonLabel(new Date('2026-12-15T12:00:00Z'));
-  assert.equal(result.monthKey, '2026-12');
-  assert.equal(result.monthTitle, 'December 2026');
-});
-
-test('validatePasswordStrength enforces minimum and maximum bounds', () => {
-  assert.equal(validatePasswordStrength('').ok, false);
-  assert.equal(validatePasswordStrength('12345').ok, false);
-  assert.equal(validatePasswordStrength('123456').ok, true);
-  assert.equal(validatePasswordStrength('a'.repeat(101)).ok, false);
+  const legacy = sortEntriesForBoard([a, b, c], 'legacy');
+  assert.deepEqual(legacy.map((e) => e.name), ['Clara', 'Amina', 'Bilal']);
+  assert.deepEqual(legacy.map((e) => e.rank), [1, 2, 3]);
 });

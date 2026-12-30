@@ -1,13 +1,54 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { DEFAULT_SHELVES, DEFAULT_TASKS } from './schedule';
+import type { TaskItem, TaskShelf } from '../types/assistant';
 import { applyVoicePlanActions } from './voiceCommand';
+
+const FIXTURE_SHELVES: TaskShelf[] = [
+  {
+    id: 'errands',
+    name: 'Errands',
+    timeWindow: '11:00 AM – 3:00 PM',
+    accent: 'amber',
+    collapsed: false,
+  },
+  {
+    id: 'personal',
+    name: 'Personal Study',
+    timeWindow: 'Evening',
+    accent: 'emerald',
+    collapsed: true,
+  },
+];
+
+const FIXTURE_TASKS: TaskItem[] = [
+  {
+    id: 'errands-1',
+    time: '11:00',
+    title: 'Post office drop-off',
+    shelfId: 'errands',
+    completed: false,
+  },
+  {
+    id: 'personal-1',
+    time: '16:00',
+    title: 'Physics lab prep',
+    shelfId: 'personal',
+    completed: false,
+  },
+  {
+    id: 'personal-2',
+    time: '18:00',
+    title: 'Algorithms lecture',
+    shelfId: 'personal',
+    completed: false,
+  },
+];
 
 describe('applyVoicePlanActions', () => {
   it('creates a new shelf and links planned tasks case-insensitively', () => {
     const result = applyVoicePlanActions(
-      DEFAULT_SHELVES,
-      DEFAULT_TASKS,
+      FIXTURE_SHELVES,
+      FIXTURE_TASKS,
       [
         {
           type: 'create_shelf',
@@ -54,33 +95,33 @@ describe('applyVoicePlanActions', () => {
 
   it('reuses an existing shelf without creating duplicates', () => {
     const result = applyVoicePlanActions(
-      DEFAULT_SHELVES,
-      DEFAULT_TASKS,
+      FIXTURE_SHELVES,
+      FIXTURE_TASKS,
       [
         {
           type: 'create_shelf',
-          name: 'town works',
+          name: 'errands',
         },
         {
           type: 'add_task',
           title: 'Pick up dry cleaning',
           time24: '15:00',
-          shelfName: 'Town Works',
+          shelfName: 'Errands',
         },
       ],
       '14:00',
     );
 
     assert.equal(result.createdShelves.length, 0);
-    assert.equal(result.shelves.length, DEFAULT_SHELVES.length);
+    assert.equal(result.shelves.length, FIXTURE_SHELVES.length);
     assert.equal(result.addedTasks.length, 1);
-    assert.equal(result.addedTasks[0].shelfId, 'town');
+    assert.equal(result.addedTasks[0].shelfId, 'errands');
   });
 
   it('auto-creates a shelf when add_task references a brand-new shelf name', () => {
     const result = applyVoicePlanActions(
-      DEFAULT_SHELVES,
-      DEFAULT_TASKS,
+      FIXTURE_SHELVES,
+      FIXTURE_TASKS,
       [
         {
           type: 'add_task',
@@ -101,12 +142,12 @@ describe('applyVoicePlanActions', () => {
 
   it('completes a matching pending task via partial title match', () => {
     const result = applyVoicePlanActions(
-      DEFAULT_SHELVES,
-      DEFAULT_TASKS,
+      FIXTURE_SHELVES,
+      FIXTURE_TASKS,
       [
         {
           type: 'complete_task',
-          title: 'Physics fair',
+          title: 'Physics lab',
         },
       ],
       '16:00',
@@ -119,14 +160,14 @@ describe('applyVoicePlanActions', () => {
       result.tasks.find((t) => t.id === 'personal-1')?.completed,
       true,
     );
-    assert.deepEqual(result.summaryLabels, ['Done: "Physics fair work"']);
+    assert.deepEqual(result.summaryLabels, ['Done: "Physics lab prep"']);
   });
 
   it('returns changed=false when no actions apply', () => {
-    const result = applyVoicePlanActions(DEFAULT_SHELVES, DEFAULT_TASKS, [], '18:00');
+    const result = applyVoicePlanActions(FIXTURE_SHELVES, FIXTURE_TASKS, [], '18:00');
     assert.equal(result.changed, false);
     assert.equal(result.summaryLabels.length, 0);
-    assert.equal(result.shelves.length, DEFAULT_SHELVES.length);
-    assert.equal(result.tasks.length, DEFAULT_TASKS.length);
+    assert.equal(result.shelves.length, FIXTURE_SHELVES.length);
+    assert.equal(result.tasks.length, FIXTURE_TASKS.length);
   });
 });

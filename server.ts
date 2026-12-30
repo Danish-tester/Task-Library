@@ -8,10 +8,6 @@ import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import {
-  ANDROID_SDK_FILENAME,
-  buildAndroidSdkZipBuffer,
-} from './server/androidSdkBuilder.ts';
-import {
   AccessStore,
   getLimitConfig,
   getTesterUsageSnapshot,
@@ -21,6 +17,23 @@ import {
   TelemetryStore,
 } from './server/telemetryStore.ts';
 import { LeaderboardStore } from './server/leaderboardStore.ts';
+import { XpLedgerStore } from './server/xpLedger.ts';
+import { FirestoreAdminBridge } from './server/firestoreAdmin.ts';
+import { UniversesStore } from './server/universesStore.ts';
+import { UniverseSocialStore } from './server/universeSocialStore.ts';
+import { UniverseCollabStore, computeConstellationCup } from './server/universeCollabStore.ts';
+import { AtlasExtrasStore } from './server/atlasStore.ts';
+import { SOUNDSCAPE_SOURCE_MAP } from './src/utils/soundscapes.ts';
+import {
+  computeLegacyLevel,
+  getSeasonCountdown,
+  XP_LEDGER_FORMULA,
+} from './src/utils/leaderboard.ts';
+import {
+  buildOrbitRaceStandings,
+  getOrbitWeekCountdown,
+} from './src/utils/orbiter.ts';
+import { buildRankAnalysisReport } from './src/utils/rankAnalyst.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -32,6 +45,32 @@ const serverStartedAt = new Date().toISOString();
 const accessStore = new AccessStore();
 const telemetryStore = new TelemetryStore();
 const leaderboardStore = new LeaderboardStore();
+const xpLedger = new XpLedgerStore();
+const firestoreAdmin = new FirestoreAdminBridge();
+const universesStore = new UniversesStore();
+const universeSocialStore = new UniverseSocialStore();
+const universeCollabStore = new UniverseCollabStore();
+const atlasExtrasStore = new AtlasExtrasStore();
+setInterval(() => {
+  try {
+    universeSocialStore.pruneExpired();
+  } catch {
+    // Ignore transient disk errors
+  }
+}, 60 * 60 * 1000).unref?.();
+
+// Idempotent startup migration from legacy leaderboard JSON totals into append-only XP ledger.
+try {
+  const lbStats = leaderboardStore.getStatsSummary();
+  xpLedger.migrateLegacyMembers(
+    leaderboardStore.listMigrationRows(),
+    'v1_leaderboard_to_ledger',
+    lbStats.season.number,
+    lbStats.season.startedAt,
+  );
+} catch (err) {
+  console.warn('[xp-ledger] Startup migration skipped:', err instanceof Error ? err.message : String(err));
+}
 const adminAttemptBuckets = new Map<string, { count: number; resetAt: number }>();
 const leaderboardAttemptBuckets = new Map<string, { count: number; resetAt: number }>();
 const authAttemptBuckets = new Map<string, { count: number; resetAt: number }>();
@@ -569,23 +608,7 @@ Shelves and tasks:
 ${shelfLines.join('\n')}`;
 }
 
-const ROYALTY_FREE_SOURCES: Record<string, string> = {
-  ambiment: 'https://incompetech.com/music/royalty-free/mp3-royaltyfree/Ambiment.mp3',
-  'relaxing-piano':
-    'https://incompetech.com/music/royalty-free/mp3-royaltyfree/Relaxing%20Piano%20Music.mp3',
-  'deep-relaxation':
-    'https://incompetech.com/music/royalty-free/mp3-royaltyfree/Deep%20Relaxation.mp3',
-  'ethereal-relaxation':
-    'https://incompetech.com/music/royalty-free/mp3-royaltyfree/Ethereal%20Relaxation.mp3',
-  'gymnopedie-1':
-    'https://incompetech.com/music/royalty-free/mp3-royaltyfree/Gymnopedie%20No%201.mp3',
-  fluidscape:
-    'https://incompetech.com/music/royalty-free/mp3-royaltyfree/Fluidscape.mp3',
-  'porch-swing':
-    'https://incompetech.com/music/royalty-free/mp3-royaltyfree/Porch%20Swing%20Days%20-%20slower.mp3',
-  'clean-soul':
-    'https://incompetech.com/music/royalty-free/mp3-royaltyfree/Clean%20Soul.mp3',
-};
+const ROYALTY_FREE_SOURCES: Record<string, string> = SOUNDSCAPE_SOURCE_MAP;
 
 async function startServer() {
   const app = express();
@@ -597,11 +620,25 @@ async function startServer() {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), geolocation=()');
+    res.setHeader(
+      'Content-Security-Policy',
+      [
+        "default-src 'self'",
+        "script-src 'self' 'unsafe-inline'",
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src 'self' https://fonts.gstatic.com data:",
+        "img-src 'self' data: blob:",
+        "media-src 'self' data: blob:",
+        "connect-src 'self'",
+        "object-src 'none'",
+        "base-uri 'self'",
+      ].join('; '),
+    );
     next();
   });
 
   // Never cache API responses containing invite checks, sessions, auth, telemetry, leaderboard, admin data, or AI replies
-  app.use(['/api/access', '/api/auth', '/api/assistant', '/api/telemetry', '/api/admin', '/api/leaderboard'], (_req: Request, res: Response, next: () => void) => {
+  app.use(['/api/access', '/api/auth', '/api/assistant', '/api/telemetry', '/api/admin', '/api/leaderboard', '/api/xp', '/api/ranks', '/api/orbiter', '/api/universes', '/api/safety', '/api/binary-stars', '/api/constellation-cup', '/api/books', '/api/time-capsules'], (_req: Request, res: Response, next: () => void) => {
     res.setHeader('Cache-Control', 'no-store, private');
     res.setHeader('Pragma', 'no-cache');
     next();
@@ -611,7 +648,7 @@ async function startServer() {
     next();
   });
 
-  app.use(['/api/access', '/api/auth', '/api/assistant', '/api/telemetry', '/api/admin', '/api/leaderboard'], enforceSameOrigin);
+  app.use(['/api/access', '/api/auth', '/api/assistant', '/api/telemetry', '/api/admin', '/api/leaderboard', '/api/xp', '/api/ranks', '/api/orbiter', '/api/universes', '/api/safety', '/api/binary-stars', '/api/constellation-cup', '/api/books', '/api/time-capsules'], enforceSameOrigin);
 
   // Tight per-route JSON limits
   app.use('/api/access/verify', express.json({ limit: '4kb' }));
@@ -621,6 +658,7 @@ async function startServer() {
   app.use('/api/admin/season', express.json({ limit: '4kb' }));
   app.use('/api/leaderboard/check-name', express.json({ limit: '4kb' }));
   app.use('/api/leaderboard/register', express.json({ limit: '16kb' }));
+  app.use('/api/leaderboard/follow', express.json({ limit: '4kb' }));
   app.use('/api/leaderboard/me', express.json({ limit: '300kb' }));
   app.use('/api/telemetry/sync', express.json({ limit: '128kb' }));
   app.use('/api/assistant/plan', express.json({ limit: '64kb' }));
@@ -801,6 +839,7 @@ async function startServer() {
       res.status(result.status).json({ error: result.error });
       return;
     }
+    setMemberCookie(req, res, result.token);
     res.json({ ok: true });
   });
 
@@ -962,12 +1001,76 @@ async function startServer() {
   app.get('/api/leaderboard', (req: Request, res: Response) => {
     const token = extractMemberToken(req);
     const selfMember = leaderboardStore.authenticateToken(token);
-    const members = leaderboardStore.listPublic(selfMember?.libraryId ?? null);
+    const now = new Date();
+    const weeklyMap = xpLedger.getWeeklyXpMap(now);
+    const members = leaderboardStore.listPublic(selfMember?.libraryId ?? null).map((m) => ({
+      ...m,
+      weeklyXp: weeklyMap[m.libraryId] ?? 0,
+      legacyLevel: computeLegacyLevel(m.allTimeXp ?? m.xp).level,
+    }));
     const stats = leaderboardStore.getStatsSummary();
+    const selfXpSummary = selfMember ? xpLedger.getSummary(selfMember.libraryId, now) : null;
     res.json({
       members,
       selfLibraryId: selfMember?.libraryId ?? null,
       stats,
+      seasonCountdown: getSeasonCountdown(now),
+      xpFormula: XP_LEDGER_FORMULA,
+      selfXpSummary,
+    });
+  });
+
+  app.get('/api/ranks/summary', (req: Request, res: Response) => {
+    const token = extractMemberToken(req);
+    const selfMember = leaderboardStore.authenticateToken(token);
+    const now = new Date();
+    const stats = leaderboardStore.getStatsSummary();
+    const selfXpSummary = selfMember ? xpLedger.getSummary(selfMember.libraryId, now) : null;
+    res.json({
+      ok: true,
+      season: stats.season ?? null,
+      seasonCountdown: getSeasonCountdown(now),
+      xpFormula: XP_LEDGER_FORMULA,
+      totalMembers: stats.totalMembers,
+      dynamicThresholds: stats.dynamicThresholds ?? null,
+      pastSeasons: stats.pastSeasons ?? [],
+      selfLibraryId: selfMember?.libraryId ?? null,
+      selfXpSummary,
+      selfLegacyLevel: selfXpSummary ? computeLegacyLevel(selfXpSummary.legacyXp) : null,
+    });
+  });
+
+  // --- Rival Orbiter & Weekly Orbit Race Summary (Phase 8: zero mock racers) ---
+  app.get('/api/orbiter/summary', (req: Request, res: Response) => {
+    const token = extractMemberToken(req);
+    const selfMember = leaderboardStore.authenticateToken(token);
+    const now = new Date();
+    const weeklyMap = xpLedger.getWeeklyXpMap(now);
+    const members = leaderboardStore.listPublic(selfMember?.libraryId ?? null).map((m) => ({
+      ...m,
+      weeklyXp: weeklyMap[m.libraryId] ?? 0,
+      legacyLevel: computeLegacyLevel(m.allTimeXp ?? m.xp).level,
+    }));
+    const standings = buildOrbitRaceStandings(members);
+    const selfEntry = selfMember
+      ? members.find((m) => m.libraryId === selfMember.libraryId) ?? null
+      : null;
+    const rivals = members
+      .filter((m) => m.isFollowing)
+      .map((m) => ({
+        ...m,
+        orbitShieldActive: universeSocialStore.getOrbitShield(m.libraryId),
+      }));
+    const selfXpSummary = selfMember ? xpLedger.getSummary(selfMember.libraryId, now) : null;
+    res.json({
+      ok: true,
+      weekCountdown: getOrbitWeekCountdown(now),
+      dailyCapXp: XP_LEDGER_FORMULA.dailyCapXp,
+      standings,
+      selfLibraryId: selfMember?.libraryId ?? null,
+      selfEntry,
+      rivals,
+      selfXpSummary,
     });
   });
 
@@ -1016,6 +1119,7 @@ async function startServer() {
       res.json({
         ok: true,
         member: updated.member,
+        warnings: updated.warnings,
         stats: leaderboardStore.getStatsSummary(),
       });
       return;
@@ -1036,6 +1140,7 @@ async function startServer() {
     res.status(201).json({
       ok: true,
       member: created.member,
+      warnings: [],
       stats: leaderboardStore.getStatsSummary(),
     });
   });
@@ -1047,13 +1152,14 @@ async function startServer() {
       return;
     }
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    // XP is now strictly ledger-authoritative: never trust client-submitted xp totals.
+    const ledgerSummary = xpLedger.getSummary(selfMember.libraryId);
     const updated = leaderboardStore.updateMember(selfMember, {
       name: body.name,
       bio: body.bio,
       mainGoal: body.mainGoal,
       avatarAccent: body.avatarAccent,
       saturnAvatar: body.saturnAvatar,
-      xp: body.xp,
       tasksCompleted: body.tasksCompleted,
       focusMinutes: body.focusMinutes,
       activeStreak: body.activeStreak,
@@ -1064,20 +1170,1218 @@ async function startServer() {
       res.status(updated.status).json({ error: updated.error });
       return;
     }
+    leaderboardStore.applyLedgerXp(selfMember.libraryId, ledgerSummary.seasonXp, ledgerSummary.legacyXp);
+    const refreshed =
+      leaderboardStore.listPublic(selfMember.libraryId).find((m) => m.libraryId === selfMember.libraryId) ??
+      updated.member;
     res.json({
       ok: true,
-      member: updated.member,
+      member: refreshed,
+      warnings: updated.warnings,
+      xpSummary: ledgerSummary,
       stats: leaderboardStore.getStatsSummary(),
     });
+  });
+
+  // --- Append-Only XP Event Ledger Routes (server-enforced 160 XP/day cap & idempotency) ---
+  app.get('/api/xp/summary', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in with your Library ID to view your XP ledger.' });
+      return;
+    }
+    res.json({ ok: true, summary: xpLedger.getSummary(selfMember.libraryId) });
+  });
+
+  app.post('/api/xp/events', leaderboardAttemptRateLimit, (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in with your Library ID to record XP activity.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const recorded = xpLedger.recordActivityEvent({
+      eventId: body.eventId,
+      userId: selfMember.libraryId,
+      kind: body.kind,
+      minutes: body.minutes,
+      dayIso: body.dayIso,
+      sourceId: body.sourceId,
+    });
+    if (!recorded.ok) {
+      res.status(recorded.status).json({ error: recorded.error });
+      return;
+    }
+    if (!recorded.duplicate && recorded.awardedXp > 0) {
+      leaderboardStore.applyLedgerXp(
+        selfMember.libraryId,
+        recorded.summary.seasonXp,
+        recorded.summary.legacyXp,
+      );
+      if (recorded.event) {
+        void firestoreAdmin.writeXpEvent(recorded.event);
+      }
+      void firestoreAdmin.upsertLeaderboardSnapshot({
+        libraryId: selfMember.libraryId,
+        name: selfMember.name,
+        seasonNumber: recorded.summary.seasonNumber,
+        seasonXp: recorded.summary.seasonXp,
+        legacyXp: recorded.summary.legacyXp,
+      });
+    }
+    res.status(recorded.duplicate ? 200 : 201).json({
+      ok: true,
+      duplicate: recorded.duplicate,
+      capped: recorded.capped,
+      awardedXp: recorded.awardedXp,
+      event: recorded.event,
+      summary: recorded.summary,
+    });
+  });
+
+  // --- Universes Core Routes (Phase 5: Discover, Create, Join, Invites, Roles) ---
+  app.get('/api/universes', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    const list = universesStore.listDiscover({
+      viewerId: selfMember?.libraryId ?? null,
+      query: typeof req.query.q === 'string' ? req.query.q : '',
+      topic: typeof req.query.topic === 'string' ? req.query.topic : 'All',
+      visibility: typeof req.query.visibility === 'string' ? req.query.visibility : 'all',
+      sort: typeof req.query.sort === 'string' ? req.query.sort : 'active',
+      mainGoal: typeof req.query.goal === 'string' ? req.query.goal : selfMember?.mainGoal ?? '',
+    });
+    res.json({ ok: true, universes: list });
+  });
+
+  app.get('/api/universes/mine', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in with your Library ID to view your Universes.' });
+      return;
+    }
+    const mine = universesStore.listMine(selfMember.libraryId);
+    res.json({ ok: true, ...mine });
+  });
+
+  app.post('/api/universes/join-by-code', leaderboardAttemptRateLimit, (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in with your Library ID to use an invite code.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const result = universesStore.joinOrRequest({
+      userId: selfMember.libraryId,
+      displayName: selfMember.name,
+      inviteCode: body.inviteCode,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.status(result.status).json({ ok: true, ...result.data });
+  });
+
+  app.get('/api/universes/:universeId', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    const detail = universesStore.getDetail(
+      String(req.params.universeId || ''),
+      selfMember?.libraryId ?? null,
+    );
+    if (!detail.ok) {
+      res.status(detail.status).json({ error: detail.error });
+      return;
+    }
+    res.json({ ok: true, universe: detail.data });
+  });
+
+  app.post('/api/universes', leaderboardAttemptRateLimit, (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in with your Library ID to create a Universe.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const result = universesStore.createUniverse({
+      keeperId: selfMember.libraryId,
+      keeperName: selfMember.name,
+      name: body.name,
+      icon: body.icon,
+      topic: body.topic,
+      tags: body.tags,
+      visibility: body.visibility,
+      description: body.description,
+      rules: body.rules,
+      firstQuestTitle: body.firstQuestTitle,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.status(201).json({ ok: true, universe: result.data });
+  });
+
+  app.patch('/api/universes/:universeId', leaderboardAttemptRateLimit, (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in with your Library ID to update a Universe.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const result = universesStore.updateUniverse({
+      universeId: String(req.params.universeId || ''),
+      actorId: selfMember.libraryId,
+      name: body.name,
+      topic: body.topic,
+      visibility: body.visibility,
+      description: body.description,
+      rules: body.rules,
+      firstQuestTitle: body.firstQuestTitle,
+      tags: body.tags,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, universe: result.data });
+  });
+
+  app.post('/api/universes/:universeId/join', leaderboardAttemptRateLimit, (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in with your Library ID to join a Universe.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const result = universesStore.joinOrRequest({
+      universeId: String(req.params.universeId || ''),
+      userId: selfMember.libraryId,
+      displayName: selfMember.name,
+      inviteCode: body.inviteCode,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.status(result.status).json({ ok: true, ...result.data });
+  });
+
+  app.delete('/api/universes/:universeId/leave', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in with your Library ID first.' });
+      return;
+    }
+    const result = universesStore.leaveOrCancel(
+      String(req.params.universeId || ''),
+      selfMember.libraryId,
+    );
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, ...result.data });
+  });
+
+  app.post('/api/universes/:universeId/requests/:memberId/decision', leaderboardAttemptRateLimit, (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in with your Library ID first.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const result = universesStore.decideRequest({
+      universeId: String(req.params.universeId || ''),
+      actorId: selfMember.libraryId,
+      targetUserId: String(req.params.memberId || ''),
+      decision: body.decision,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, universe: result.data });
+  });
+
+  app.delete('/api/universes/:universeId/members/:memberId', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in with your Library ID first.' });
+      return;
+    }
+    const result = universesStore.removeMember({
+      universeId: String(req.params.universeId || ''),
+      actorId: selfMember.libraryId,
+      targetUserId: String(req.params.memberId || ''),
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, universe: result.data });
+  });
+
+  app.post('/api/universes/:universeId/invites', leaderboardAttemptRateLimit, (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in with your Library ID first.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const result = universesStore.createInvite({
+      universeId: String(req.params.universeId || ''),
+      actorId: selfMember.libraryId,
+      expiresInDays: body.expiresInDays,
+      maxUses: body.maxUses,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.status(201).json({ ok: true, invite: result.data });
+  });
+
+  app.delete('/api/universes/:universeId/invites/:code', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in with your Library ID first.' });
+      return;
+    }
+    const result = universesStore.revokeInvite({
+      universeId: String(req.params.universeId || ''),
+      actorId: selfMember.libraryId,
+      code: String(req.params.code || ''),
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, ...result.data });
+  });
+
+  // --- Phase 6: Universes Social (48h expiry, rate limits, Orbit Shield, Report & Block) ---
+  const resolveActiveUniverseRole = (
+    universeId: string,
+    userId: string,
+  ): { ok: true; role: 'keeper' | 'voyager' } | { ok: false; status: number; error: string } => {
+    const detail = universesStore.getDetail(universeId, userId);
+    if (!detail.ok) return { ok: false, status: detail.status, error: detail.error };
+    if (detail.data.myStatus !== 'active' || !detail.data.myRole) {
+      return { ok: false, status: 403, error: 'Join this Universe to view or post here.' };
+    }
+    return { ok: true, role: detail.data.myRole };
+  };
+
+  app.get('/api/universes/:universeId/feed', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in with your Library ID to view Universe feeds.' });
+      return;
+    }
+    const universeId = String(req.params.universeId || '');
+    const access = resolveActiveUniverseRole(universeId, selfMember.libraryId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+    const filter = typeof req.query.filter === 'string' ? req.query.filter : 'all';
+    const feed = universeSocialStore.getFeed({
+      universeId,
+      viewerId: selfMember.libraryId,
+      filter,
+    });
+    res.json({ ok: true, ...feed });
+  });
+
+  app.post('/api/universes/:universeId/transmissions', leaderboardAttemptRateLimit, (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in with your Library ID to post.' });
+      return;
+    }
+    const universeId = String(req.params.universeId || '');
+    const access = resolveActiveUniverseRole(universeId, selfMember.libraryId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const result = universeSocialStore.createTransmission({
+      universeId,
+      authorId: selfMember.libraryId,
+      authorName: selfMember.name,
+      authorRole: access.role,
+      kind: body.kind,
+      text: body.text,
+      pollOptions: body.pollOptions,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.status(result.status).json({ ok: true, transmission: result.data });
+  });
+
+  app.delete('/api/universes/:universeId/transmissions/:postId', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in first.' });
+      return;
+    }
+    const universeId = String(req.params.universeId || '');
+    const access = resolveActiveUniverseRole(universeId, selfMember.libraryId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+    const result = universeSocialStore.deleteTransmission({
+      universeId,
+      postId: String(req.params.postId || ''),
+      actorId: selfMember.libraryId,
+      actorIsKeeper: access.role === 'keeper',
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, ...result.data });
+  });
+
+  app.post('/api/universes/:universeId/transmissions/:postId/react', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in first.' });
+      return;
+    }
+    const universeId = String(req.params.universeId || '');
+    const access = resolveActiveUniverseRole(universeId, selfMember.libraryId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const result = universeSocialStore.toggleReaction({
+      universeId,
+      postId: String(req.params.postId || ''),
+      userId: selfMember.libraryId,
+      reaction: body.reaction,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, transmission: result.data });
+  });
+
+  app.post('/api/universes/:universeId/transmissions/:postId/vote', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in first.' });
+      return;
+    }
+    const universeId = String(req.params.universeId || '');
+    const access = resolveActiveUniverseRole(universeId, selfMember.libraryId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const result = universeSocialStore.votePoll({
+      universeId,
+      postId: String(req.params.postId || ''),
+      userId: selfMember.libraryId,
+      optionIndex: Number(body.optionIndex),
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, transmission: result.data });
+  });
+
+  app.post('/api/universes/:universeId/transmissions/:postId/comments', leaderboardAttemptRateLimit, (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in first.' });
+      return;
+    }
+    const universeId = String(req.params.universeId || '');
+    const access = resolveActiveUniverseRole(universeId, selfMember.libraryId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const result = universeSocialStore.addComment({
+      universeId,
+      postId: String(req.params.postId || ''),
+      authorId: selfMember.libraryId,
+      authorName: selfMember.name,
+      text: body.text,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.status(result.status).json({ ok: true, transmission: result.data });
+  });
+
+  app.post('/api/universes/:universeId/transmissions/:postId/comments/:commentId/helpful', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in first.' });
+      return;
+    }
+    const universeId = String(req.params.universeId || '');
+    const access = resolveActiveUniverseRole(universeId, selfMember.libraryId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+    const result = universeSocialStore.markCommentHelpful({
+      universeId,
+      postId: String(req.params.postId || ''),
+      commentId: String(req.params.commentId || ''),
+      actorId: selfMember.libraryId,
+      actorIsKeeper: access.role === 'keeper',
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, transmission: result.data });
+  });
+
+  app.delete('/api/universes/:universeId/transmissions/:postId/comments/:commentId', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in first.' });
+      return;
+    }
+    const universeId = String(req.params.universeId || '');
+    const access = resolveActiveUniverseRole(universeId, selfMember.libraryId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+    const result = universeSocialStore.deleteComment({
+      universeId,
+      postId: String(req.params.postId || ''),
+      commentId: String(req.params.commentId || ''),
+      actorId: selfMember.libraryId,
+      actorIsKeeper: access.role === 'keeper',
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, transmission: result.data });
+  });
+
+  app.post('/api/universes/:universeId/flares', leaderboardAttemptRateLimit, (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in first.' });
+      return;
+    }
+    const universeId = String(req.params.universeId || '');
+    const access = resolveActiveUniverseRole(universeId, selfMember.libraryId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const result = universeSocialStore.createFlare({
+      universeId,
+      authorId: selfMember.libraryId,
+      authorName: selfMember.name,
+      text: body.text,
+      accent: body.accent,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.status(result.status).json({ ok: true, flare: result.data });
+  });
+
+  app.post('/api/universes/:universeId/flares/:flareId/seen', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in first.' });
+      return;
+    }
+    const universeId = String(req.params.universeId || '');
+    const access = resolveActiveUniverseRole(universeId, selfMember.libraryId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+    const result = universeSocialStore.markFlareSeen(
+      universeId,
+      String(req.params.flareId || ''),
+      selfMember.libraryId,
+    );
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/universes/:universeId/flares/:flareId', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in first.' });
+      return;
+    }
+    const universeId = String(req.params.universeId || '');
+    const access = resolveActiveUniverseRole(universeId, selfMember.libraryId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+    const result = universeSocialStore.deleteFlare({
+      universeId,
+      flareId: String(req.params.flareId || ''),
+      actorId: selfMember.libraryId,
+      actorIsKeeper: access.role === 'keeper',
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, ...result.data });
+  });
+
+  app.put('/api/universes/:universeId/note', leaderboardAttemptRateLimit, (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in first.' });
+      return;
+    }
+    const universeId = String(req.params.universeId || '');
+    const access = resolveActiveUniverseRole(universeId, selfMember.libraryId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const result = universeSocialStore.setStardustNote({
+      universeId,
+      userId: selfMember.libraryId,
+      displayName: selfMember.name,
+      text: body.text,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, note: result.data });
+  });
+
+  app.get('/api/safety/blocks', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in first.' });
+      return;
+    }
+    res.json({ ok: true, blocked: universeSocialStore.getBlockedIds(selfMember.libraryId) });
+  });
+
+  app.post('/api/safety/blocks', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in first.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const result = universeSocialStore.blockUser(
+      selfMember.libraryId,
+      typeof body.targetUserId === 'string' ? body.targetUserId : '',
+    );
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, ...result.data });
+  });
+
+  app.delete('/api/safety/blocks/:targetId', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in first.' });
+      return;
+    }
+    const result = universeSocialStore.unblockUser(
+      selfMember.libraryId,
+      String(req.params.targetId || ''),
+    );
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, ...result.data });
+  });
+
+  app.post('/api/safety/reports', leaderboardAttemptRateLimit, (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in first.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const result = universeSocialStore.submitReport({
+      reporterId: selfMember.libraryId,
+      targetUserId: body.targetUserId,
+      universeId: body.universeId,
+      itemType: body.itemType,
+      itemId: body.itemId,
+      reason: body.reason,
+      details: body.details,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.status(result.status).json({ ok: true, report: result.data });
+  });
+
+  app.get('/api/admin/reports', requireAdmin, (_req: Request, res: Response) => {
+    res.json({ ok: true, reports: universeSocialStore.listReports() });
+  });
+
+  app.get('/api/safety/orbit-shield', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in first.' });
+      return;
+    }
+    res.json({ ok: true, hidePostsFromRivals: universeSocialStore.getOrbitShield(selfMember.libraryId) });
+  });
+
+  app.put('/api/safety/orbit-shield', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in first.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const next = universeSocialStore.setOrbitShield(
+      selfMember.libraryId,
+      Boolean(body.hidePostsFromRivals),
+    );
+    res.json({ ok: true, hidePostsFromRivals: next });
+  });
+
+  // --- Phase 10: Study Orbit, Orbit Sessions, Quest, Universe Shelf, Universe Board, Binary Stars & Constellation Cup ---
+  app.get('/api/universes/:universeId/collab', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in with your Library ID to view Universe collaboration.' });
+      return;
+    }
+    const universeId = String(req.params.universeId || '');
+    const detail = universesStore.getDetail(universeId, selfMember.libraryId);
+    if (!detail.ok) {
+      res.status(detail.status).json({ error: detail.error });
+      return;
+    }
+    if (detail.data.myStatus !== 'active' || !detail.data.myRole) {
+      res.status(403).json({ error: 'Join this Universe to view collaboration tools.' });
+      return;
+    }
+    const now = new Date();
+    const weeklyMap = xpLedger.getWeeklyXpMap(now);
+    const board = detail.data.members
+      .map((m) => ({
+        userId: m.userId,
+        displayName: m.displayName,
+        role: m.role,
+        weeklyXp: weeklyMap[m.userId] ?? 0,
+        isSelf: m.userId === selfMember.libraryId,
+      }))
+      .sort((a, b) => {
+        if (b.weeklyXp !== a.weeklyXp) return b.weeklyXp - a.weeklyXp;
+        return a.displayName.localeCompare(b.displayName);
+      })
+      .map((row, idx) => ({ ...row, rank: idx + 1 }));
+
+    res.json({
+      ok: true,
+      activeOrbit: universeCollabStore.listActiveOrbit(universeId, now.getTime()),
+      sessions: universeCollabStore.listOrbitSessions(universeId, now.getTime()),
+      quest: universeCollabStore.getQuestSnapshot(universeId, now),
+      shelf: universeCollabStore.listShelfItems(universeId),
+      board,
+    });
+  });
+
+  app.post('/api/universes/:universeId/orbit/ping', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in first.' });
+      return;
+    }
+    const universeId = String(req.params.universeId || '');
+    const access = resolveActiveUniverseRole(universeId, selfMember.libraryId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const presence = universeCollabStore.setFocusPresence({
+      universeId,
+      userId: selfMember.libraryId,
+      displayName: selfMember.name,
+      taskLabel: body.taskLabel,
+      minutesRemaining: body.minutesRemaining,
+    });
+    res.json({
+      ok: true,
+      presence,
+      activeOrbit: universeCollabStore.listActiveOrbit(universeId),
+    });
+  });
+
+  app.post('/api/universes/:universeId/orbit/leave', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in first.' });
+      return;
+    }
+    const universeId = String(req.params.universeId || '');
+    const access = resolveActiveUniverseRole(universeId, selfMember.libraryId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+    universeCollabStore.leaveFocusPresence(universeId, selfMember.libraryId);
+    res.json({ ok: true, activeOrbit: universeCollabStore.listActiveOrbit(universeId) });
+  });
+
+  app.post('/api/universes/:universeId/sessions', leaderboardAttemptRateLimit, (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in first.' });
+      return;
+    }
+    const universeId = String(req.params.universeId || '');
+    const access = resolveActiveUniverseRole(universeId, selfMember.libraryId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const result = universeCollabStore.createOrbitSession({
+      universeId,
+      userId: selfMember.libraryId,
+      displayName: selfMember.name,
+      title: body.title,
+      startAtIso: body.startAtIso,
+      durationMinutes: body.durationMinutes,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.status(result.status).json({ ok: true, session: result.data });
+  });
+
+  app.post('/api/universes/:universeId/sessions/:sessionId/rsvp', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in first.' });
+      return;
+    }
+    const universeId = String(req.params.universeId || '');
+    const access = resolveActiveUniverseRole(universeId, selfMember.libraryId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+    const result = universeCollabStore.toggleSessionRsvp({
+      universeId,
+      sessionId: String(req.params.sessionId || ''),
+      userId: selfMember.libraryId,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, session: result.data });
+  });
+
+  app.delete('/api/universes/:universeId/sessions/:sessionId', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in first.' });
+      return;
+    }
+    const universeId = String(req.params.universeId || '');
+    const access = resolveActiveUniverseRole(universeId, selfMember.libraryId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+    const result = universeCollabStore.deleteOrbitSession({
+      universeId,
+      sessionId: String(req.params.sessionId || ''),
+      actorId: selfMember.libraryId,
+      isKeeper: access.role === 'keeper',
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, ...result.data });
+  });
+
+  app.post('/api/universes/:universeId/quest/log', leaderboardAttemptRateLimit, (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in first.' });
+      return;
+    }
+    const universeId = String(req.params.universeId || '');
+    const access = resolveActiveUniverseRole(universeId, selfMember.libraryId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const result = universeCollabStore.logQuestMinutes({
+      universeId,
+      userId: selfMember.libraryId,
+      displayName: selfMember.name,
+      minutes: body.minutes,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, ...result.data, quest: universeCollabStore.getQuestSnapshot(universeId) });
+  });
+
+  app.post('/api/universes/:universeId/shelf', leaderboardAttemptRateLimit, (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in first.' });
+      return;
+    }
+    const universeId = String(req.params.universeId || '');
+    const access = resolveActiveUniverseRole(universeId, selfMember.libraryId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const result = universeCollabStore.addShelfItem({
+      universeId,
+      actorId: selfMember.libraryId,
+      actorName: selfMember.name,
+      isKeeper: access.role === 'keeper',
+      kind: body.kind,
+      title: body.title,
+      body: body.body,
+      url: body.url,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.status(result.status).json({ ok: true, item: result.data });
+  });
+
+  app.delete('/api/universes/:universeId/shelf/:itemId', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in first.' });
+      return;
+    }
+    const universeId = String(req.params.universeId || '');
+    const access = resolveActiveUniverseRole(universeId, selfMember.libraryId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+    const result = universeCollabStore.deleteShelfItem({
+      universeId,
+      itemId: String(req.params.itemId || ''),
+      isKeeper: access.role === 'keeper',
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, ...result.data });
+  });
+
+  app.get('/api/binary-stars', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in with your Library ID to view Binary Stars.' });
+      return;
+    }
+    const publicMembers = leaderboardStore.listPublic(selfMember.libraryId);
+    const streakByUser: Record<string, number> = {};
+    for (const m of publicMembers) {
+      streakByUser[m.libraryId] = m.activeStreak;
+    }
+    const pairs = universeCollabStore.listBinaryStars(selfMember.libraryId, streakByUser);
+    const candidates = publicMembers
+      .filter((m) => m.libraryId !== selfMember.libraryId && !pairs.some((p) => p.partnerId === m.libraryId))
+      .map((m) => ({
+        libraryId: m.libraryId,
+        name: m.name,
+        activeStreak: m.activeStreak,
+        isFollowing: Boolean(m.isFollowing),
+      }));
+    res.json({ ok: true, pairs, candidates });
+  });
+
+  app.post('/api/binary-stars', leaderboardAttemptRateLimit, (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in first.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const targetId =
+      typeof body.targetLibraryId === 'string' ? body.targetLibraryId.trim().toUpperCase().slice(0, 24) : '';
+    if (!targetId) {
+      res.status(400).json({ error: 'Pick a Voyager to pair with.' });
+      return;
+    }
+    const targetEntry = leaderboardStore.listPublic(selfMember.libraryId).find((m) => m.libraryId === targetId);
+    if (!targetEntry) {
+      res.status(404).json({ error: 'Voyager not found.' });
+      return;
+    }
+    const result = universeCollabStore.requestOrAcceptBinaryStar({
+      userId: selfMember.libraryId,
+      userName: selfMember.name,
+      targetId: targetEntry.libraryId,
+      targetName: targetEntry.name,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.status(result.status).json({ ok: true, pair: result.data });
+  });
+
+  app.post('/api/binary-stars/:partnerId/nudge', leaderboardAttemptRateLimit, (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in first.' });
+      return;
+    }
+    const partnerId = String(req.params.partnerId || '').trim().toUpperCase().slice(0, 24);
+    const result = universeCollabStore.sendGentleNudge({
+      fromUserId: selfMember.libraryId,
+      toUserId: partnerId,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, ...result.data });
+  });
+
+  app.delete('/api/binary-stars/:partnerId', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in first.' });
+      return;
+    }
+    const partnerId = String(req.params.partnerId || '').trim().toUpperCase().slice(0, 24);
+    const result = universeCollabStore.removeBinaryStar(selfMember.libraryId, partnerId);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, ...result.data });
+  });
+
+  app.get('/api/constellation-cup', (_req: Request, res: Response) => {
+    const weeklyXpMap = xpLedger.getWeeklyXpMap(new Date());
+    const cup = computeConstellationCup({
+      universes: universesStore.listAllForCup(),
+      weeklyXpMap,
+    });
+    res.json({ ok: true, ...cup });
+  });
+
+  // --- Phase 11: Borrow a Book & Server-Sealed Time Capsules ---
+  app.get('/api/books', (req: Request, res: Response) => {
+    const sort = req.query.sort === 'recent' ? 'recent' : 'popular';
+    res.json({ ok: true, books: atlasExtrasStore.listBooks(sort) });
+  });
+
+  app.post('/api/books', leaderboardAttemptRateLimit, (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in with your Library ID to share a routine.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const result = atlasExtrasStore.publishBook({
+      authorId: selfMember.libraryId,
+      authorName: selfMember.name,
+      title: body.title,
+      topic: body.topic,
+      description: body.description,
+      tasks: body.tasks,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.status(result.status).json({ ok: true, book: result.data });
+  });
+
+  app.post('/api/books/:bookId/borrow', leaderboardAttemptRateLimit, (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in with your Library ID to borrow a routine.' });
+      return;
+    }
+    const result = atlasExtrasStore.borrowBook(String(req.params.bookId || ''));
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, book: result.data });
+  });
+
+  app.delete('/api/books/:bookId', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in first.' });
+      return;
+    }
+    const result = atlasExtrasStore.deleteBook(String(req.params.bookId || ''), selfMember.libraryId);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, ...result.data });
+  });
+
+  app.get('/api/time-capsules', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in with your Library ID to view your Time Capsules.' });
+      return;
+    }
+    res.json({ ok: true, capsules: atlasExtrasStore.listCapsules(selfMember.libraryId) });
+  });
+
+  app.post('/api/time-capsules', leaderboardAttemptRateLimit, (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in with your Library ID to seal a Time Capsule.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const result = atlasExtrasStore.createCapsule({
+      ownerId: selfMember.libraryId,
+      title: body.title,
+      body: body.body,
+      unlockDateIso: body.unlockDateIso,
+    });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.status(result.status).json({ ok: true, capsule: result.data });
+  });
+
+  app.delete('/api/time-capsules/:capsuleId', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in first.' });
+      return;
+    }
+    const result = atlasExtrasStore.deleteCapsule(String(req.params.capsuleId || ''), selfMember.libraryId);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, ...result.data });
+  });
+
+  app.post('/api/leaderboard/follow', leaderboardAttemptRateLimit, (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in with your Library ID to follow rivals.' });
+      return;
+    }
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+      targetLibraryId?: unknown;
+    };
+    const targetId =
+      typeof body.targetLibraryId === 'string' ? body.targetLibraryId.trim().toUpperCase().slice(0, 24) : '';
+    if (!targetId) {
+      res.status(400).json({ error: 'Provide a valid Library ID to follow.' });
+      return;
+    }
+    const result = leaderboardStore.toggleFollow(selfMember, targetId);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error, warning: result.warning });
+      return;
+    }
+    res.json(result);
+  });
+
+  app.get('/api/leaderboard/social', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in with your Library ID to view social growth.' });
+      return;
+    }
+    const profile = leaderboardStore.getSocialProfile(selfMember);
+    if (!profile) {
+      res.status(404).json({ error: 'Social profile not found.' });
+      return;
+    }
+    res.json({ ok: true, ...profile });
+  });
+
+  app.get('/api/leaderboard/compare/:libraryId', (req: Request, res: Response) => {
+    const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+    if (!selfMember) {
+      res.status(401).json({ error: 'Sign in with your Library ID to compare stats.' });
+      return;
+    }
+    const rawId = Array.isArray(req.params.libraryId) ? req.params.libraryId[0] : req.params.libraryId;
+    const targetId = typeof rawId === 'string' ? rawId.trim().toUpperCase().slice(0, 24) : '';
+    if (!targetId) {
+      res.status(400).json({ error: 'Provide a valid Library ID to compare.' });
+      return;
+    }
+    const result = leaderboardStore.getCompareData(selfMember, targetId);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    res.json(result);
   });
 
   app.delete('/api/leaderboard/me', (req: Request, res: Response) => {
     const selfMember = leaderboardStore.authenticateToken(extractMemberToken(req));
     if (selfMember) {
       leaderboardStore.deleteMember(selfMember.libraryId);
+      void firestoreAdmin.deleteLeaderboardSnapshot(selfMember.libraryId);
     }
     clearMemberCookie(req, res);
     res.json({ ok: true });
+  });
+
+  app.get('/api/admin/firestore-status', requireAdmin, async (_req: Request, res: Response) => {
+    await firestoreAdmin.probeConnection();
+    res.json({ ok: true, firestore: firestoreAdmin.getStatus() });
   });
 
   app.get('/api/admin/overview', requireAdmin, (_req: Request, res: Response) => {
@@ -1150,7 +2454,24 @@ async function startServer() {
         ? (req.body as { label: string }).label
         : undefined;
     const result = leaderboardStore.resetSeasonAndArchive(label);
+    xpLedger.advanceSeason(result.season.number, result.season.startedAt);
+    void firestoreAdmin.upsertSeason(result.season);
     res.json({ ok: true, archived: result.archived, season: result.season });
+  });
+
+  app.post('/api/admin/xp/adjust', requireAdmin, (req: Request, res: Response) => {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const libraryId = typeof body.libraryId === 'string' ? body.libraryId.trim().toUpperCase() : '';
+    const xpDelta = typeof body.xpDelta === 'number' ? body.xpDelta : Number(body.xpDelta);
+    const note = typeof body.note === 'string' ? body.note : undefined;
+    const result = xpLedger.recordAdminAdjustment({ userId: libraryId, xpDelta, note });
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+    leaderboardStore.applyLedgerXp(libraryId, result.summary.seasonXp, result.summary.legacyXp);
+    void firestoreAdmin.writeXpEvent(result.event);
+    res.status(201).json({ ok: true, event: result.event, summary: result.summary });
   });
 
   app.post('/api/admin/season/settings', requireAdmin, (req: Request, res: Response) => {
@@ -1227,32 +2548,6 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // Downloadable Android Studio Kotlin SDK & App Wrapper (.zip)
-  app.get('/api/android/sdk.zip', async (req: Request, res: Response) => {
-    try {
-      const forwardedProto = req.headers['x-forwarded-proto'];
-      const proto =
-        typeof forwardedProto === 'string'
-          ? forwardedProto.split(',')[0].trim()
-          : req.protocol || 'https';
-      const host = req.get('host') || `localhost:${PORT}`;
-      const originUrl = `${proto}://${host}`;
-      const zipBuffer = await buildAndroidSdkZipBuffer(originUrl);
-
-      res.setHeader('Content-Type', 'application/zip');
-      res.setHeader(
-        'Content-Disposition',
-        `attachment; filename="${ANDROID_SDK_FILENAME}"`,
-      );
-      res.setHeader('Content-Length', String(zipBuffer.length));
-      res.setHeader('Cache-Control', 'no-store');
-      res.send(zipBuffer);
-    } catch (err) {
-      const info = getApiErrorInfo(err);
-      res.status(info.status).json({ error: info.message });
-    }
-  });
-
   // 1. Personalized Today's Brief & Shelf-Aware Motivational Quote
   app.post('/api/assistant/insight', async (req: Request, res: Response) => {
     if (!ensureApiKey(res)) return;
@@ -1299,12 +2594,12 @@ async function startServer() {
 
       const systemInstruction =
         mode === 'briefing'
-          ? `You are Saturn, a small pet-like companion and gentle mentor living in The Library.
+          ? `You are Saturn, a small pet-like companion and gentle mentor living in Task Library.
 ${styleVoiceRule}
 Speak in natural plain prose using only real app data for ${resolvedDateLabel}. Never invent a personal name.
 Write a short Today's Brief in 1 to 3 sentences (under 55 words total) suitable to be read aloud smoothly.
 Celebrate real progress specifically, name the clearest next step for remaining or missed items, and never guilt, shame, or act sad. No markdown, no bullet points, no emojis.`
-          : `You are Saturn, a small pet-like companion and gentle mentor living in The Library.
+          : `You are Saturn, a small pet-like companion and gentle mentor living in Task Library.
 ${styleVoiceRule}
 Speak in natural plain prose using only real app data for ${resolvedDateLabel}. Never invent a personal name.
 Write 1 to 2 short, practical sentences (under 40 words total) tailored to the specific shelf names and tasks right now.
@@ -1458,7 +2753,7 @@ Keep the task title short, crisp, and clean (capitalize first letter, no trailin
       const validAccents = new Set(['amber', 'emerald', 'indigo', 'rose', 'teal', 'slate']);
 
       const interaction = await createTextInteractionWithFallback({
-        system_instruction: `You are Saturn, a small pet-like companion and gentle mentor living in "The Library", a daily task organizer built around wooden shelves and book-like tasks.
+        system_instruction: `You are Saturn, a small pet-like companion and gentle mentor living in "Task Library", a daily task organizer built around wooden shelves and book-like tasks.
 Turn the user's spoken or typed request into a warm short reply plus structured actions to organize shelves and tasks.
 Action rules:
 - Use "create_shelf" only when a new shelf is requested or needed for a new planned routine. Pick a clear short shelf name (e.g. "Study", "Fitness", "Evening Reset"), optional short timeWindow (e.g. "7:00 PM – 9:30 PM"), and optional accent from amber, emerald, indigo, rose, teal, slate.
@@ -1740,7 +3035,7 @@ User Topic / Goal:
 
       const interaction = await createTextInteractionWithFallback({
         maxOutputTokens: MAX_OUTPUT_TOKENS_PLAN,
-        system_instruction: `You are Saturn, a gentle mentor and routine architect living in "The Library".
+        system_instruction: `You are Saturn, a gentle mentor and routine architect living in "Task Library".
 Return STRICT JSON ONLY matching the provided schema — no markdown fences, no commentary.
 Principles:
 - Break the topic into concrete, measurable actions (3 to 6 tasks total across 1 to 3 phases).
@@ -2223,10 +3518,41 @@ Principles:
           : 'Nothing extra saved yet.'
         : 'Memory is turned OFF by user — rely only on live schedule data.';
 
+      let rankAnalystLine = 'Sign in with your Library ID to unlock live 160 XP/day ledger and Orbit Race rank analysis.';
+      const chatMember = leaderboardStore.authenticateToken(extractMemberToken(req));
+      if (chatMember) {
+        const nowRank = new Date();
+        const weeklyMap = xpLedger.getWeeklyXpMap(nowRank);
+        const pubMembers = leaderboardStore.listPublic(chatMember.libraryId).map((m) => ({
+          ...m,
+          weeklyXp: weeklyMap[m.libraryId] ?? 0,
+          legacyLevel: computeLegacyLevel(m.allTimeXp ?? m.xp).level,
+        }));
+        const standings = buildOrbitRaceStandings(pubMembers);
+        const myRow = standings.find((s) => s.entry.libraryId === chatMember.libraryId) ?? null;
+        const topRival = pubMembers.find((m) => m.isFollowing) ?? null;
+        const xpSummary = xpLedger.getSummary(chatMember.libraryId, nowRank);
+        const statsSum = leaderboardStore.getStatsSummary();
+        const report = buildRankAnalysisReport({
+          xpSummary,
+          fallbackSeasonXp: xpSummary.seasonXp,
+          weeklyXp: weeklyMap[chatMember.libraryId] ?? 0,
+          orbitRank: myRow?.rank ?? null,
+          orbitDivision: myRow?.division ?? 'Open Orbit',
+          seasonCountdownLabel: getSeasonCountdown(nowRank).label,
+          weekCountdownLabel: getOrbitWeekCountdown(nowRank).label,
+          dynamicThresholds: statsSum.dynamicThresholds ?? null,
+          topRival: topRival ? { name: topRival.name, xp: topRival.xp } : null,
+          openGapsCount: Array.isArray(ctx.openGaps) ? ctx.openGaps.length : undefined,
+        });
+        rankAnalystLine = report.promptSummary;
+      }
+
       const inputPrompt = `Today: ${String(ctx.dateLabel ?? 'Today')} (ISO: ${activeDateIso}) at ${String(ctx.currentTimeLabel ?? 'now')} (24h: ${String(ctx.currentTime24 ?? '')})
 User profile: Name = ${safeName ?? 'not set'} | Main Goal = ${safeMainGoal ?? 'not set'} | Motto = ${safeMotto ?? 'none'} | Daily Focus Target = ${String(ctx.dailyFocusTargetMinutes ?? 60)}m | Today Focus Logged = ${String(ctx.todayFocusMinutes ?? 0)}m
 WHAT SATURN REMEMBERS: ${memoryBlock}
 WORKING DAY SCHEDULE & REST WINDOW: ${workScheduleLine}
+RANK ANALYST (Authoritative Server Ledger): ${rankAnalystLine}
 Weighted Progress Score (70% Primary / 30% Secondary): ${weighted ? `${String(weighted.overallScore ?? 0)} (${String(weighted.tierLabel ?? '')}) — Primary ${String(weighted.primaryPct ?? 0)}%, Secondary ${String(weighted.secondaryPct ?? 0)}%` : 'N/A'}
 Primary Timetable Summary: ${String(ctx.pinnedTodayDone ?? 0)}/${String(ctx.pinnedTodayTotal ?? 0)} done today | ${String(ctx.activeStreak ?? 0)}d streak (best ${String(ctx.bestStreak ?? 0)}d) | ${String(ctx.weeklyAdherencePct ?? 0)}% weekly adherence
 All-Time Stats: ${allTime ? `${String(allTime.totalCompleted ?? 0)} tasks done across ${String(allTime.recordedDays ?? 0)} days, ${String(allTime.totalFocusMinutes ?? 0)}m total focus, best day ${String(allTime.bestDayLabel ?? 'none')} (${String(allTime.bestDayScore ?? 0)} pts)` : 'N/A'}
@@ -2310,7 +3636,7 @@ User says: "${cleanMessage}"`;
 
       const interaction = await createTextInteractionWithFallback({
         maxOutputTokens: MAX_OUTPUT_TOKENS_PLAN,
-        system_instruction: `You are Saturn, a small pet-like companion and gentle mentor living in The Library.
+        system_instruction: `You are Saturn, a small pet-like companion and gentle mentor living in Task Library.
 ${styleGuidance}
 CORE PERSONALITY & CARE RULES:
 - Warm, playful, short: usually 1-3 sentences (under 70 words). Plain prose — NO markdown, NO asterisks, NO bullet lists, NO emojis.
@@ -2350,7 +3676,7 @@ CRITICAL RULES:
 6. Never tick a future date (dateIso strictly greater than ${activeDateIso}). If asked to tick tomorrow/a future date, politely decline in "reply" and leave out that tick action.
 7. Use 24-hour "HH:MM" for time24 and "YYYY-MM-DD" for dateIso. Prefer real open free gaps when placing new items or recovering missed ones.
 8. Respect the user's WORKING DAY SCHEDULE & REST WINDOW: never place or reschedule tasks inside blocked school/college/office + commute hours or past their wind-down cutoff, and tailor advice around their real free & rest time.
-9. When asked about app features: Ranks ("ranks") hosts the 7-tier Leaderboard (Learner → Noble → Conqueror) with dynamic XP scaling, monthly Season archives, and Winning Moment photos; Profile ("profile") shows their permanent LIB-XXXX-XX ID, password update, Log Out, and isolated per-user workspace. Never mention removed Play/Treat/Wave/Pet buttons—users simply tap Saturn's avatar directly for reactions.`,
+9. When asked about app features: Universes houses My Universe, Discover, Orbiter, and Ranks. Open/Sealed Universes cap at 50 Voyagers; Transmissions, Flares, and Stardust Notes expire after 48 hours on the server. Ranks ("ranks") hosts Constellation Ranks (Batches VII Explorer → I Noble) backed by an append-only 160 XP/day ledger (+10 task, +18 goal, +1/2m focus, +15 streak day), permanent Legacy Level, monthly UTC seasons, and Hall of Constellations. Orbiter runs the weekly Orbit Race league and Rival Orbiter with clash-checked Flight Plans. Observatory ("profile", opened via header avatar) holds the permanent LIB-XXXX-XX ID, private Moment Pages, Orbit Shield toggle, password update, Music Credits, and Log Out. Never mention removed Play/Treat/Wave/Pet buttons or removed old Feed/Saved.`,
         input: inputPrompt,
         response_format: {
           type: 'text',
@@ -2501,7 +3827,7 @@ CRITICAL RULES:
     const target = new URL(sourceUrl);
     const proxyEnv = process.env.HTTPS_PROXY || process.env.https_proxy;
     const reqHeaders: Record<string, string> = {
-      'User-Agent': 'TheLibrary/1.0',
+      'User-Agent': 'TaskLibrary/1.0',
     };
     if (typeof req.headers.range === 'string') {
       reqHeaders.Range = req.headers.range;
@@ -2707,7 +4033,7 @@ export class ErrorOverlay extends HTMLElement {}
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`The Library server listening on http://0.0.0.0:${PORT}`);
+    console.log(`Task Library server listening on http://0.0.0.0:${PORT}`);
   });
 }
 

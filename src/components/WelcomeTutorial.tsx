@@ -1002,7 +1002,7 @@ export function WelcomeTutorial({
                       "{duplicateNameModal.attemptedName}"
                     </span>{' '}
                     is already claimed on{' '}
-                    {duplicateNameModal.source === 'server' ? 'The Library' : 'this device'}. Every member needs a unique name. Please try a different name or sign in if this account is yours.
+                    {duplicateNameModal.source === 'server' ? 'Task Library' : 'this device'}. Every member needs a unique name. Please try a different name or sign in if this account is yours.
                   </p>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
@@ -1041,7 +1041,7 @@ export function WelcomeTutorial({
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Welcome to The Library"
+        aria-label="Welcome to Task Library"
         data-testid="welcome-screen"
         className="fixed inset-0 z-[70] flex flex-col items-center justify-center px-5 py-8 bg-[#FAF6EE] dark:bg-[#0D1118] text-[#1C261F] dark:text-[#F4ECE0] overflow-y-auto"
         style={{
@@ -1078,7 +1078,7 @@ export function WelcomeTutorial({
             </div>
 
             <h1 className="font-display text-[38px] sm:text-[44px] leading-[1.03] font-semibold tracking-tight text-[#1C261F] dark:text-[#F4ECE0]">
-              The <span className="italic text-[#1D4A2E] dark:text-[#D9B568] font-medium">Library</span>
+              Task <span className="italic text-[#1D4A2E] dark:text-[#D9B568] font-medium">Library</span>
             </h1>
             <p className="text-[13.5px] leading-snug text-[#5C4939] dark:text-[#C8BCAE] max-w-[360px]">
               Your personal bookshelf planner, timetable, focus sanctuary, and cosmic ranks.
@@ -1215,7 +1215,7 @@ export function WelcomeTutorial({
                   <span>{authBusy ? 'Creating account...' : 'Create Account & Enter'}</span>
                 </button>
                 <p className="text-[11px] text-[#7E6C59] dark:text-[#9A8F82] text-center">
-                  You&apos;ll receive your permanent <span className="font-mono font-semibold">LIB-XXXX-XX</span> ID inside Profile and stay signed in automatically.
+                  You&apos;ll receive your permanent <span className="font-mono font-semibold">LIB-XXXX-XX</span> ID inside Observatory and stay signed in automatically.
                 </p>
               </form>
             ) : (
