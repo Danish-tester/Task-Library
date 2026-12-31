@@ -1,13 +1,19 @@
-import { type FormEvent, useMemo, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  BookOpen,
   BookmarkPlus,
   CalendarClock,
+  Check,
   CheckCircle2,
   ChevronDown,
   Clock,
-  Layers,
+  Download,
+  Pencil,
+  Plus,
+  Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import type {
   PinnedGoal,
@@ -19,7 +25,6 @@ import type {
 } from '../types/assistant';
 import { formatTime12h, getAccentMeta } from '../utils/schedule';
 import {
-  BUILT_IN_TEMPLATES,
   DAY_WINDOW_END_MINUTES,
   DAY_WINDOW_START_MINUTES,
   detectScheduleIssues,
@@ -32,6 +37,17 @@ import {
   computeDailyFreeSummary,
   getEffectiveBusyIntervalMinutes,
 } from '../utils/workSchedule';
+import {
+  borrowSharedBook,
+  deleteSharedBook,
+  fetchSharedBooks,
+  publishSharedBook,
+  updateSharedBook,
+  type SharedBookRecord,
+  type SharedBookTask,
+} from '../utils/atlasExtrasClient';
+import type { MilestonePlanet, StellarStateSnapshot } from '../utils/stellarProgression';
+import { CosmicStage3D } from './CosmicStage3D';
 import { TimetableSheet } from './TimetableSheet';
 
 interface PlannerBoardProps {
@@ -74,6 +90,16 @@ interface PlannerBoardProps {
   onDeleteCustomTemplate: (templateId: string) => void;
   onBlockedFutureDate?: (info: { goalTitle: string; dateIso: string }) => void;
   onTapSfx?: () => void;
+  myLibraryId?: string | null;
+  onBorrowBook?: (book: { title: string; tasks: SharedBookTask[] }) => void;
+  onNotify?: (message: string, tone?: 'info' | 'success' | 'error') => void;
+  stellarSnapshot?: StellarStateSnapshot;
+  pulseNonce?: number;
+  themeMode?: 'light' | 'dark';
+  liteEffects?: boolean;
+  onOpenShowcase?: () => void;
+  onToggleTask?: (taskId: string) => void;
+  soundEnabled?: boolean;
 }
 
 export function PlannerBoard({
@@ -101,6 +127,16 @@ export function PlannerBoard({
   onDeleteCustomTemplate,
   onBlockedFutureDate,
   onTapSfx,
+  myLibraryId,
+  onBorrowBook,
+  onNotify,
+  stellarSnapshot,
+  pulseNonce = 0,
+  themeMode = 'dark',
+  liteEffects = false,
+  onOpenShowcase,
+  onToggleTask,
+  soundEnabled = true,
 }: PlannerBoardProps) {
   const [isSavingTemplate, setIsSavingTemplate] = useState(false);
   const [templateName, setTemplateName] = useState('');
@@ -108,6 +144,117 @@ export function PlannerBoard({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [healthOpen, setHealthOpen] = useState(true);
   const [selectedPointLabel, setSelectedPointLabel] = useState<string | null>(null);
+  const [selectedPlanet, setSelectedPlanet] = useState<MilestonePlanet | null>(null);
+  const [editingBookId, setEditingBookId] = useState<string | null>(null);
+  const [editBookTitle, setEditBookTitle] = useState('');
+
+  // Live community Borrow a Book state (replaces old built-in Plan Templates)
+  const [sharedBooks, setSharedBooks] = useState<SharedBookRecord[]>([]);
+  const [loadingBooks, setLoadingBooks] = useState(false);
+  const [isPublishingBook, setIsPublishingBook] = useState(false);
+  const [bookTitle, setBookTitle] = useState('');
+  const [bookTopic, setBookTopic] = useState('Exam Prep');
+  const [bookBusyId, setBookBusyId] = useState<string | null>(null);
+
+  const loadBooks = useCallback(async () => {
+    setLoadingBooks(true);
+    try {
+      const list = await fetchSharedBooks('popular');
+      setSharedBooks(list);
+    } catch {
+      setSharedBooks([]);
+    } finally {
+      setLoadingBooks(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadBooks();
+  }, [loadBooks]);
+
+  const handlePublishBook = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!myLibraryId) {
+      onNotify?.('Sign in with your Library ID to share a Book.', 'info');
+      return;
+    }
+    const cleaned = bookTitle.trim();
+    if (!cleaned || tasks.length === 0) {
+      onNotify?.('Add at least 1 task and a Book title.', 'error');
+      return;
+    }
+    setBookBusyId('publish');
+    try {
+      const created = await publishSharedBook({
+        title: cleaned,
+        topic: bookTopic,
+        description: `${tasks.length} scheduled blocks from ${activeDateIso}.`,
+        tasks: tasks.slice(0, 12).map((t) => ({
+          title: t.title,
+          time: t.time || '09:00',
+          durationMinutes: t.estimatedMinutes || 30,
+        })),
+      });
+      setSharedBooks((prev) => [created, ...prev]);
+      setBookTitle('');
+      setIsPublishingBook(false);
+      onNotify?.(`Shared "${created.title}" to Borrow a Book.`, 'success');
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : 'Could not publish Book.', 'error');
+    } finally {
+      setBookBusyId(null);
+    }
+  };
+
+  const handleBorrowBook = async (book: SharedBookRecord) => {
+    if (!myLibraryId) {
+      onNotify?.('Sign in with your Library ID to borrow a Book.', 'info');
+      return;
+    }
+    setBookBusyId(book.bookId);
+    try {
+      const updated = await borrowSharedBook(book.bookId);
+      setSharedBooks((prev) => prev.map((b) => (b.bookId === updated.bookId ? updated : b)));
+      onBorrowBook?.({ title: updated.title, tasks: updated.tasks });
+      onNotify?.(`Borrowed "${updated.title}" (${updated.tasks.length} blocks).`, 'success');
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : 'Could not borrow Book.', 'error');
+    } finally {
+      setBookBusyId(null);
+    }
+  };
+
+  const handleDeleteBook = async (bookId: string) => {
+    setBookBusyId(bookId);
+    try {
+      await deleteSharedBook(bookId);
+      setSharedBooks((prev) => prev.filter((b) => b.bookId !== bookId));
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : 'Could not delete Book.', 'error');
+    } finally {
+      setBookBusyId(null);
+    }
+  };
+
+  const handleSaveBookEdit = async (bookId: string) => {
+    const cleaned = editBookTitle.trim();
+    if (cleaned.length < 3) {
+      onNotify?.('Book title must be at least 3 characters.', 'error');
+      return;
+    }
+    setBookBusyId(bookId);
+    try {
+      const updated = await updateSharedBook(bookId, { title: cleaned });
+      setSharedBooks((prev) => prev.map((b) => (b.bookId === updated.bookId ? updated : b)));
+      setEditingBookId(null);
+      setEditBookTitle('');
+      onNotify?.(`Updated "${updated.title}".`, 'success');
+    } catch (err) {
+      onNotify?.(err instanceof Error ? err.message : 'Could not update Book.', 'error');
+    } finally {
+      setBookBusyId(null);
+    }
+  };
 
   const timeline = useMemo(
     () => findDayTimeGaps(tasks, now, undefined, workSchedule),
@@ -173,10 +320,7 @@ export function PlannerBoard({
 
     return { blocks, workBand, nowPct };
   }, [timeline.busyBlocks, busyInterval, workSummary.blockedRangeLabel, now]);
-  const allTemplates = useMemo(
-    () => [...customTemplates, ...BUILT_IN_TEMPLATES],
-    [customTemplates],
-  );
+  const savedRoutines = useMemo(() => customTemplates, [customTemplates]);
   const defaultAnchor = useMemo(
     () => findNextAvailableGapStart(tasks, now, undefined, workSchedule),
     [tasks, now, workSchedule],
@@ -199,8 +343,154 @@ export function PlannerBoard({
     setIsSavingTemplate(false);
   };
 
+  const unpinnedTodayTasks = useMemo(
+    () => tasks.filter((t) => !t.pinnedGoalId && !t.id.startsWith('pinned-')),
+    [tasks],
+  );
+
+  const isLight = themeMode === 'light';
+
   return (
     <div data-testid="planner-board" className="flex flex-col gap-5">
+      {/* Minimalist 3D Stellar Observatory Hero */}
+      {stellarSnapshot && (
+        <section
+          aria-label="Stellar Observatory"
+          data-testid="stellar-observatory-hero"
+          className={`relative rounded-[24px] overflow-hidden border ${
+            isLight
+              ? 'bg-[#FFFFFF] border-[#14161A]/10 shadow-[0_12px_36px_rgba(20,22,26,0.06)]'
+              : 'bg-[#090B0E] border-[#D6B97A]/20 shadow-[0_20px_54px_rgba(0,0,0,0.45)]'
+          }`}
+        >
+          <div className="grid grid-cols-1 lg:grid-cols-[1.55fr_1fr] items-stretch">
+            <div
+              className={`relative h-[190px] sm:h-[225px] ${
+                isLight
+                  ? 'bg-[radial-gradient(circle_at_50%_52%,rgba(214,185,122,0.16),rgba(248,247,244,0.92)_74%)]'
+                  : 'bg-[radial-gradient(circle_at_50%_52%,rgba(214,185,122,0.14),rgba(9,11,14,0.98)_74%)]'
+              }`}
+            >
+              <CosmicStage3D
+                mode="ambient_system"
+                themeMode={themeMode}
+                luminosity={stellarSnapshot.luminosity}
+                pulseNonce={pulseNonce}
+                planets={stellarSnapshot.planets}
+                highlightPlanetId={selectedPlanet?.id ?? null}
+                liteEffects={liteEffects}
+                onSelectPlanet={(p) => setSelectedPlanet(p)}
+                className="w-full h-full"
+              />
+              <div className="absolute top-3.5 left-4 pointer-events-none select-none">
+                <div
+                  className={`font-mono text-[9.5px] uppercase tracking-[0.22em] ${
+                    isLight ? 'text-[#8C6F34]' : 'text-[#D6B97A]'
+                  }`}
+                >
+                  Central Star
+                </div>
+                <div
+                  className={`font-display text-[22px] leading-none mt-0.5 tabular-nums ${
+                    isLight ? 'text-[#14161A]' : 'text-[#F4F1EA]'
+                  }`}
+                >
+                  {stellarSnapshot.luminosityPct}% Lit
+                </div>
+              </div>
+            </div>
+
+            <div
+              className={`p-4 sm:p-5 flex flex-col justify-between gap-3 border-t lg:border-t-0 lg:border-l ${
+                isLight ? 'border-[#14161A]/8' : 'border-[#D6B97A]/14'
+              }`}
+            >
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className={`font-mono text-[10px] uppercase tracking-[0.2em] ${
+                      isLight ? 'text-[#8C6F34]' : 'text-[#D6B97A]'
+                    }`}
+                  >
+                    {stellarSnapshot.unlockedCount}/8 Planets Orbiting
+                  </span>
+                  {onOpenShowcase && (
+                    <button
+                      type="button"
+                      onClick={onOpenShowcase}
+                      className={`text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer hover:underline underline-offset-4 ${
+                        isLight ? 'text-[#14161A]' : 'text-[#F4F1EA]'
+                      }`}
+                    >
+                      <Sparkles className="w-3 h-3 text-[#D6B97A]" aria-hidden="true" />
+                      <span>Inspect</span>
+                    </button>
+                  )}
+                </div>
+                <h2
+                  className={`font-display text-[20px] leading-tight mt-1 ${
+                    isLight ? 'text-[#14161A]' : 'text-[#F4F1EA]'
+                  }`}
+                >
+                  {selectedPlanet
+                    ? `${selectedPlanet.name} · ${selectedPlanet.label}`
+                    : stellarSnapshot.nextPlanet
+                      ? `Next Orbit: ${stellarSnapshot.nextPlanet.label}`
+                      : 'All Eight Orbits Active'}
+                </h2>
+                <p
+                  className={`text-[12.5px] mt-1 ${
+                    isLight ? 'text-[#5C616B]' : 'text-[#A5A096]'
+                  }`}
+                >
+                  {selectedPlanet
+                    ? `${selectedPlanet.unlocked ? 'Unlocked' : 'In progress'} · ${selectedPlanet.requirement}`
+                    : stellarSnapshot.nextPlanet
+                      ? `${stellarSnapshot.nextPlanet.requirement} · ${Math.round(stellarSnapshot.nextPlanet.progress * 100)}% complete`
+                      : 'Every milestone planet now circles your star.'}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-8 gap-1.5 pt-2">
+                {stellarSnapshot.planets.map((p) => {
+                  const active = selectedPlanet?.id === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      title={`${p.name} — ${p.requirement}`}
+                      aria-label={`${p.name}: ${p.unlocked ? 'unlocked' : 'locked'}`}
+                      onClick={() => setSelectedPlanet((prev) => (prev?.id === p.id ? null : p))}
+                      className={`h-7 rounded-lg border flex items-center justify-center cursor-pointer transition-colors ${
+                        active
+                          ? 'border-[#D6B97A] bg-[#D6B97A]/16'
+                          : isLight
+                            ? 'border-[#14161A]/10 hover:border-[#14161A]/25'
+                            : 'border-[#F4F1EA]/12 hover:border-[#D6B97A]/40'
+                      }`}
+                    >
+                      <span
+                        className="w-2.5 h-2.5 rounded-full"
+                        style={{
+                          backgroundColor: p.unlocked ? p.palette.base : 'transparent',
+                          border: `1.5px solid ${
+                            p.unlocked
+                              ? p.palette.accent
+                              : isLight
+                                ? 'rgba(20,22,26,0.28)'
+                                : 'rgba(244,241,234,0.28)'
+                          }`,
+                        }}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* Primary Feature: Full-Width Classic Timetable Ledger */}
       <TimetableSheet
         pinnedGoals={pinnedGoals}
@@ -218,7 +508,56 @@ export function PlannerBoard({
         onChangeReviewNote={onChangeReviewNote}
         onBlockedFutureDate={onBlockedFutureDate}
         onTapSfx={onTapSfx}
+        soundEnabled={soundEnabled}
       />
+
+      {/* Unified Today Tasks Strip (ensures borrowed & shelf tasks always show in Timetable) */}
+      {unpinnedTodayTasks.length > 0 && (
+        <section
+          aria-label="All today shelf and borrowed tasks"
+          data-testid="timetable-today-tasks-strip"
+          className="themed-card rounded-2xl p-4 sm:p-5 space-y-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-mono text-[10.5px] uppercase tracking-[0.18em] text-[#6E6050] dark:text-[#D6B97A]">
+              Today’s Shelf &amp; Borrowed Tasks ({unpinnedTodayTasks.filter((t) => t.completed).length}/{unpinnedTodayTasks.length})
+            </span>
+          </div>
+          <ul className="divide-y divide-[#8E6747]/12 dark:divide-white/8">
+            {unpinnedTodayTasks.map((t) => (
+              <li key={t.id} className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() => onToggleTask?.(t.id)}
+                  className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer group"
+                >
+                  <span
+                    className={`w-4 h-4 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
+                      t.completed
+                        ? 'bg-[#D6B97A] border-[#D6B97A] text-[#090B0E]'
+                        : 'border-[#8E6747]/40 dark:border-white/25 group-hover:border-[#D6B97A]'
+                    }`}
+                  >
+                    {t.completed && <Check className="w-3 h-3 stroke-[3]" aria-hidden="true" />}
+                  </span>
+                  <span
+                    className={`text-[13px] truncate ${
+                      t.completed
+                        ? 'line-through text-[var(--ink-faint)]'
+                        : 'text-[var(--ink-strong)]'
+                    }`}
+                  >
+                    {t.title}
+                  </span>
+                </button>
+                <span className="font-mono text-[11px] text-[var(--ink-muted)] tabular-nums shrink-0">
+                  {t.time ? formatTime12h(t.time) : 'Anytime'} · {t.estimatedMinutes || 30}m
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       {/* Aligned 2-Column Timetable Utilities Strip */}
       <section
@@ -490,34 +829,85 @@ export function PlannerBoard({
           )}
         </div>
 
-        {/* Right: Saved Routine Templates */}
-        <div className="themed-card rounded-2xl overflow-hidden flex flex-col">
-          <header className="px-4 sm:px-5 py-3 bg-[#F6EFE2]/82 dark:bg-[#14181F] border-b border-[#8E6747]/14 dark:border-white/10 flex items-center justify-between gap-2">
+        {/* Right: Borrow a Book (Live Community Schedules) + User's Saved Routines */}
+        <div className="themed-card rounded-2xl overflow-hidden flex flex-col self-start">
+          <header className="px-4 sm:px-5 py-3 bg-[#F6EFE2]/82 dark:bg-[#10151F] border-b border-[#8E6747]/14 dark:border-[#D9B568]/14 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
-              <Layers className="w-4 h-4 text-[#1D4A2E] dark:text-[#D9B568] shrink-0" aria-hidden="true" />
-              <h2 className="font-display text-[19px] font-semibold text-[#1C261F] dark:text-[#F4ECE0] truncate">
-                Saved Routines
+              <BookOpen className="w-4 h-4 text-[#1D4A2E] dark:text-[#E6C16E] shrink-0" aria-hidden="true" />
+              <h2 className="font-display text-[19px] font-semibold text-[#1C261F] dark:text-[#FAF4EA] truncate">
+                Borrow a Book
               </h2>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                onTapSfx?.();
-                setIsSavingTemplate((prev) => !prev);
-                setTemplateError(null);
-              }}
-              className="min-h-[32px] px-2.5 rounded-lg bg-white dark:bg-[#1E222A] border border-[#BFAD85]/50 dark:border-white/12 text-[11.5px] font-semibold text-[#1C261F] dark:text-[#F0E6D8] inline-flex items-center gap-1 whitespace-nowrap cursor-pointer hover:bg-[#FAF4E8] dark:hover:bg-[#262B35] transition-colors"
-            >
-              <BookmarkPlus className="w-3.5 h-3.5 text-[#1D4A2E] dark:text-[#D9B568]" aria-hidden="true" />
-              <span>Save Today</span>
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  onTapSfx?.();
+                  setIsPublishingBook((prev) => !prev);
+                  setIsSavingTemplate(false);
+                }}
+                className="min-h-[32px] px-2.5 rounded-lg bg-[#1D4A2E] text-[#FAF6EE] dark:bg-[#E6C16E] dark:text-[#151006] text-[11.5px] font-semibold inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Share Day</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onTapSfx?.();
+                  setIsSavingTemplate((prev) => !prev);
+                  setIsPublishingBook(false);
+                  setTemplateError(null);
+                }}
+                title="Save privately to your routines"
+                className="min-h-[32px] px-2.5 rounded-lg bg-white dark:bg-[#192232] border border-[#BFAD85]/50 dark:border-[#D9B568]/18 text-[11.5px] font-semibold text-[#1C261F] dark:text-[#F0E6D8] inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+              >
+                <BookmarkPlus className="w-3.5 h-3.5 text-[#1D4A2E] dark:text-[#D9B568]" aria-hidden="true" />
+                <span className="hidden sm:inline">Save Local</span>
+              </button>
+            </div>
           </header>
 
           <div className="p-4 sm:px-5 flex-1 flex flex-col gap-3">
+            {isPublishingBook && (
+              <form
+                onSubmit={(e) => void handlePublishBook(e)}
+                className="rounded-xl bg-[#F4EFE4] dark:bg-[#0D131E] border border-[#BFAD85]/45 dark:border-[#D9B568]/20 p-2.5 flex flex-col gap-2"
+              >
+                <input
+                  type="text"
+                  value={bookTitle}
+                  onChange={(e) => setBookTitle(e.target.value)}
+                  placeholder="Book title (e.g. Finals Deep Work Day)"
+                  className="themed-input w-full min-h-[36px] px-3 rounded-lg text-[12.5px]"
+                />
+                <div className="flex items-center gap-2">
+                  <select
+                    value={bookTopic}
+                    onChange={(e) => setBookTopic(e.target.value)}
+                    className="themed-input flex-1 min-h-[36px] px-2.5 rounded-lg text-[12px]"
+                  >
+                    <option value="Exam Prep">Exam Prep</option>
+                    <option value="Morning Club">Morning Club</option>
+                    <option value="Coding Sprint">Coding Sprint</option>
+                    <option value="Fitness">Fitness</option>
+                    <option value="Reading">Reading</option>
+                  </select>
+                  <button
+                    type="submit"
+                    disabled={bookBusyId === 'publish'}
+                    className="library-dark-btn min-h-[36px] px-3.5 rounded-lg text-[12px] font-semibold cursor-pointer whitespace-nowrap disabled:opacity-60"
+                  >
+                    Publish
+                  </button>
+                </div>
+              </form>
+            )}
+
             {isSavingTemplate && (
               <form
                 onSubmit={handleSaveTemplateSubmit}
-                className="rounded-xl bg-[#F4EFE4] dark:bg-[#13171D] border border-[#BFAD85]/45 dark:border-white/10 p-2.5 flex flex-col gap-2"
+                className="rounded-xl bg-[#F4EFE4] dark:bg-[#0D131E] border border-[#BFAD85]/45 dark:border-white/10 p-2.5 flex flex-col gap-2"
               >
                 <div className="flex items-center gap-2">
                   <input
@@ -527,13 +917,13 @@ export function PlannerBoard({
                       setTemplateName(e.target.value);
                       if (templateError) setTemplateError(null);
                     }}
-                    placeholder="Template name (e.g. Exam Day)"
+                    placeholder="Private routine name"
                     aria-label="Template name"
-                    className="themed-input flex-1 min-w-0 min-h-[38px] px-3 rounded-lg text-[12.5px] focus:outline-none"
+                    className="themed-input flex-1 min-w-0 min-h-[36px] px-3 rounded-lg text-[12.5px] focus:outline-none"
                   />
                   <button
                     type="submit"
-                    className="library-dark-btn min-h-[38px] px-3.5 rounded-lg text-[12px] font-semibold cursor-pointer whitespace-nowrap"
+                    className="library-dark-btn min-h-[36px] px-3.5 rounded-lg text-[12px] font-semibold cursor-pointer whitespace-nowrap"
                   >
                     Save
                   </button>
@@ -546,66 +936,170 @@ export function PlannerBoard({
               </form>
             )}
 
-            <ul className="divide-y divide-[#8E6747]/12 dark:divide-white/8">
-              {allTemplates.map((tpl) => {
-                const count = tpl.shelves.reduce((sum, s) => sum + s.tasks.length, 0);
-                const meta = getAccentMeta(tpl.accent);
-                const confirming = confirmDeleteId === tpl.id;
-                return (
-                  <li
-                    key={tpl.id}
-                    className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0 flex items-center gap-2.5">
-                      <span className={`w-2 h-2 rounded-full shrink-0 ${meta.dotClass}`} />
-                      <div className="min-w-0">
-                        <p className="text-[13px] font-semibold text-[#1C261F] dark:text-[#F4ECE0] truncate">
-                          {tpl.name}
-                        </p>
-                        <p className="text-[11px] font-mono text-[#6E6050] dark:text-[#9A8F82] tabular-nums">
-                          {count} items · ~{formatDurationCompact(tpl.estimatedMinutes)}
-                        </p>
+            {loadingBooks ? (
+              <p className="text-[12.5px] text-[var(--ink-muted)] py-4 text-center">
+                Loading community Books…
+              </p>
+            ) : sharedBooks.length === 0 ? (
+              <p className="text-[12.5px] text-[var(--ink-muted)] py-3 text-center">
+                No shared Books yet — click <strong className="text-[var(--ink-strong)]">Share Day</strong> to let others borrow your schedule.
+              </p>
+            ) : (
+              <ul className="divide-y divide-[#8E6747]/12 dark:divide-white/8">
+                {sharedBooks.map((book) => {
+                  const isEditing = editingBookId === book.bookId;
+                  const isAuthor = Boolean(myLibraryId && book.authorId === myLibraryId);
+                  return (
+                    <li key={book.bookId} className="py-2.5 first:pt-0 flex items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        {isEditing ? (
+                          <input
+                            type="text"
+                            value={editBookTitle}
+                            onChange={(e) => setEditBookTitle(e.target.value)}
+                            aria-label="Edit Book title"
+                            className="themed-input w-full min-h-[34px] px-2.5 rounded-lg text-[12.5px] focus:outline-none"
+                          />
+                        ) : (
+                          <>
+                            <p className="text-[13px] font-semibold text-[#1C261F] dark:text-[#FAF4EA] truncate">
+                              {book.title}
+                            </p>
+                            <p className="text-[11px] font-mono text-[#6E6050] dark:text-[#969087] tabular-nums truncate">
+                              {book.authorName} · {book.tasks.length} blocks · {book.borrowCount} borrows
+                            </p>
+                          </>
+                        )}
                       </div>
-                    </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {isAuthor && isEditing && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={bookBusyId === book.bookId}
+                              aria-label="Save Book title"
+                              onClick={() => void handleSaveBookEdit(book.bookId)}
+                              className="w-8 h-8 rounded-lg bg-[#D6B97A]/20 text-[#D6B97A] inline-flex items-center justify-center cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label="Cancel edit"
+                              onClick={() => setEditingBookId(null)}
+                              className="w-8 h-8 rounded-lg text-[var(--ink-faint)] hover:text-[var(--ink-strong)] inline-flex items-center justify-center cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          </>
+                        )}
+                        {isAuthor && !isEditing && (
+                          <>
+                            <button
+                              type="button"
+                              aria-label={`Edit ${book.title}`}
+                              onClick={() => {
+                                setEditingBookId(book.bookId);
+                                setEditBookTitle(book.title);
+                              }}
+                              className="w-8 h-8 rounded-lg text-[var(--ink-faint)] hover:text-[#D6B97A] inline-flex items-center justify-center cursor-pointer"
+                            >
+                              <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`Delete ${book.title}`}
+                              onClick={() => void handleDeleteBook(book.bookId)}
+                              className="w-8 h-8 rounded-lg text-[var(--ink-faint)] hover:text-[#F08A77] inline-flex items-center justify-center cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          </>
+                        )}
+                        {!isEditing && (
+                          <button
+                            type="button"
+                            disabled={bookBusyId === book.bookId}
+                            onClick={() => void handleBorrowBook(book)}
+                            className="library-blue-btn min-h-[34px] px-3 rounded-lg text-[11.5px] font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-60"
+                          >
+                            <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Borrow</span>
+                          </button>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
 
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {!tpl.builtIn &&
-                        (confirming ? (
+            {/* User's Saved Local Routines (zero data loss) */}
+            {savedRoutines.length > 0 && (
+              <div className="pt-2.5 border-t border-[#8E6747]/14 dark:border-[#D9B568]/12 space-y-2">
+                <p className="font-mono text-[10.5px] uppercase tracking-wider text-[#6E6050] dark:text-[#969087]">
+                  Your Saved Routines ({savedRoutines.length})
+                </p>
+                <ul className="divide-y divide-[#8E6747]/10 dark:divide-white/8">
+                  {savedRoutines.map((tpl) => {
+                    const count = tpl.shelves.reduce((sum, s) => sum + s.tasks.length, 0);
+                    const meta = getAccentMeta(tpl.accent);
+                    const confirming = confirmDeleteId === tpl.id;
+                    return (
+                      <li
+                        key={tpl.id}
+                        className="py-2 flex items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0 flex items-center gap-2">
+                          <span className={`w-2 h-2 rounded-full shrink-0 ${meta.dotClass}`} />
+                          <div className="min-w-0">
+                            <p className="text-[12.5px] font-semibold text-[#1C261F] dark:text-[#FAF4EA] truncate">
+                              {tpl.name}
+                            </p>
+                            <p className="text-[10.5px] font-mono text-[#6E6050] dark:text-[#969087] tabular-nums">
+                              {count} items · ~{formatDurationCompact(tpl.estimatedMinutes)}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {confirming ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onDeleteCustomTemplate(tpl.id);
+                                setConfirmDeleteId(null);
+                              }}
+                              className="min-h-[30px] px-2 rounded-lg bg-[#A63A2B] text-white text-[11px] font-semibold cursor-pointer"
+                            >
+                              Confirm
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              aria-label={`Delete routine ${tpl.name}`}
+                              onClick={() => setConfirmDeleteId(tpl.id)}
+                              className="w-7 h-7 rounded-lg text-[var(--ink-faint)] hover:text-[#F08A77] inline-flex items-center justify-center cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
-                              onDeleteCustomTemplate(tpl.id);
-                              setConfirmDeleteId(null);
+                              onTapSfx?.();
+                              onApplyTemplate(tpl, defaultAnchor);
                             }}
-                            className="min-h-[32px] px-2.5 rounded-lg bg-[#A63A2B] text-white text-[11px] font-semibold cursor-pointer"
+                            className="library-blue-btn min-h-[32px] px-2.5 rounded-lg text-[11px] font-semibold cursor-pointer whitespace-nowrap"
                           >
-                            Confirm
+                            Load
                           </button>
-                        ) : (
-                          <button
-                            type="button"
-                            aria-label={`Delete template ${tpl.name}`}
-                            onClick={() => setConfirmDeleteId(tpl.id)}
-                            className="w-8 h-8 rounded-lg text-[#7E6C59] dark:text-[#9A8F82] hover:text-[#A63A2B] dark:hover:text-[#F2A391] hover:bg-[#FFF5F2] dark:hover:bg-[#3A1E19] inline-flex items-center justify-center cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          </button>
-                        ))}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onTapSfx?.();
-                          onApplyTemplate(tpl, defaultAnchor);
-                        }}
-                        className="library-blue-btn min-h-[34px] px-3 rounded-lg text-[11.5px] font-semibold cursor-pointer whitespace-nowrap"
-                      >
-                        Preview
-                      </button>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
           </div>
         </div>
       </section>

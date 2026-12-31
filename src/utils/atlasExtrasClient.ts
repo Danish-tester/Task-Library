@@ -72,6 +72,21 @@ export async function borrowSharedBook(bookId: string): Promise<SharedBookRecord
   return data.book;
 }
 
+export async function updateSharedBook(
+  bookId: string,
+  patch: { title?: string; topic?: string; description?: string; tasks?: SharedBookTask[] },
+): Promise<SharedBookRecord> {
+  const res = await fetch(`/api/books/${encodeURIComponent(bookId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) throw new Error(await parseError(res, 'Could not update routine book.'));
+  const data = (await res.json()) as { book: SharedBookRecord };
+  return data.book;
+}
+
 export async function deleteSharedBook(bookId: string): Promise<void> {
   const res = await fetch(`/api/books/${encodeURIComponent(bookId)}`, {
     method: 'DELETE',

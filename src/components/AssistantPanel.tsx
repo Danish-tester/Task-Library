@@ -502,49 +502,6 @@ export function AssistantPanel({
             </div>
           )}
 
-          {/* Compact Rank Analyst & Gap-Fill Tools Strip */}
-          <div
-            data-testid="saturn-rank-analyst-strip"
-            className="mb-3 rounded-2xl bg-[#F4EFE4] dark:bg-[#161B25] border border-[#BFAD85]/40 dark:border-[#D9B568]/20 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5"
-          >
-            <div className="min-w-0">
-              <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#6E6050] dark:text-[#D9B568]">
-                Saturn Rank Analyst
-              </p>
-              <p className="text-[12px] font-mono text-[#1C261F] dark:text-[#EFE6D8] truncate">
-                {rankReport
-                  ? `${rankReport.snapshot.todayXp}/${rankReport.snapshot.dailyCap} XP today · ${rankReport.snapshot.batchTitle} (${rankReport.snapshot.seasonXp} XP) · Legacy Lv.${rankReport.snapshot.legacyLevel}${rankReport.snapshot.orbitRank ? ` · Orbit #${rankReport.snapshot.orbitRank}` : ''}`
-                  : 'Sign in with your Library ID for live 160 XP/day & Orbit Race analysis.'}
-              </p>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <button
-                type="button"
-                disabled={isChatting}
-                data-testid="saturn-analyze-rank-btn"
-                onClick={() => {
-                  onTapSfx?.();
-                  onSendChat('Analyze my current rank, daily 160 XP cap remaining, Legacy Level, and next best move.');
-                }}
-                className="min-h-[38px] px-3 rounded-xl bg-[#1D4A2E] text-[#FAF6EE] dark:bg-[#D9B568] dark:text-[#17110A] text-[12px] font-semibold cursor-pointer disabled:opacity-55 whitespace-nowrap"
-              >
-                Analyze Rank
-              </button>
-              <button
-                type="button"
-                disabled={isChatting}
-                data-testid="saturn-fill-gaps-btn"
-                onClick={() => {
-                  onTapSfx?.();
-                  onSendChat('Suggest blocks to fill my open gaps today while respecting my working-day hours and wind-down cutoff.');
-                }}
-                className="min-h-[38px] px-3 rounded-xl bg-white dark:bg-[#1E222A] border border-[#BFAD85]/45 dark:border-white/12 text-[#1C261F] dark:text-[#E8DFD2] text-[12px] font-semibold cursor-pointer disabled:opacity-55 whitespace-nowrap"
-              >
-                Fill My Gaps
-              </button>
-            </div>
-          </div>
-
           {messages.length === 0 ? (
             <div className="my-auto max-w-[460px] mx-auto text-center py-8 flex flex-col items-center gap-3">
               <SaturnAvatar

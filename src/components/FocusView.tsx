@@ -80,6 +80,7 @@ interface FocusViewProps {
   completedSessionMinutes?: number | null;
   onDismissCompletedSession?: () => void;
   onOpenMoments?: () => void;
+  onShareStory?: (minutes: number) => void;
   liteEffects?: boolean;
   saturnAvatar?: SaturnAvatarVariant;
   saturnMood?: SaturnMood;
@@ -115,6 +116,7 @@ export function FocusView({
   completedSessionMinutes = null,
   onDismissCompletedSession,
   onOpenMoments,
+  onShareStory,
   liteEffects = false,
   saturnAvatar = 'classic',
   saturnMood = 'focused',
@@ -273,19 +275,34 @@ export function FocusView({
                 </button>
               )}
             </div>
-            {onOpenMoments && (
-              <button
-                type="button"
-                onClick={() => {
-                  onDismissCompletedSession?.();
-                  onOpenMoments();
-                }}
-                className="min-h-[44px] px-3.5 rounded-xl bg-[#1D4A2E] text-[#FAF6EE] dark:bg-[#4FA975] dark:text-[#0C1710] text-[12.5px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <BookOpen className="w-4 h-4" aria-hidden="true" />
-                <span>Log Moment Page</span>
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {onShareStory && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const mins = completedSessionMinutes;
+                    onDismissCompletedSession?.();
+                    onShareStory(mins);
+                  }}
+                  className="min-h-[42px] px-3.5 rounded-xl bg-[#D9B568] text-[#151006] text-[12.5px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <span>Share 48h Story</span>
+                </button>
+              )}
+              {onOpenMoments && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDismissCompletedSession?.();
+                    onOpenMoments();
+                  }}
+                  className="min-h-[42px] px-3.5 rounded-xl bg-[#1D4A2E] text-[#FAF6EE] dark:bg-[#4FA975] dark:text-[#0C1710] text-[12.5px] font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <BookOpen className="w-4 h-4" aria-hidden="true" />
+                  <span>Log Moment Page</span>
+                </button>
+              )}
+            </div>
           </div>
         )}
 

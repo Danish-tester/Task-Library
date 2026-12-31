@@ -20,6 +20,12 @@ interface OverlaySheetProps {
   children: ReactNode;
 }
 
+const sheetStack: string[] = [];
+let nextSheetSeq = 1;
+let pendingProgrammaticPops = 0;
+let openBodyLockCount = 0;
+let savedBodyOverflow = '';
+
 export function OverlaySheet({
   open,
   title,
@@ -34,6 +40,10 @@ export function OverlaySheet({
   children,
 }: OverlaySheetProps) {
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const sheetIdRef = useRef<string>('');
+  if (!sheetIdRef.current) {
+    sheetIdRef.current = `sheet-${nextSheetSeq++}`;
+  }
   const pushedHistoryRef = useRef(false);
   const closingViaPopRef = useRef(false);
   const isDirtyRef = useRef(isDirty);
@@ -56,11 +66,21 @@ export function OverlaySheet({
   }, []);
 
   useEffect(() => {
+    const sheetId = sheetIdRef.current;
+
     if (!open) {
       setConfirmDiscard(false);
+      const idx = sheetStack.indexOf(sheetId);
+      if (idx !== -1) sheetStack.splice(idx, 1);
       if (pushedHistoryRef.current && !closingViaPopRef.current) {
         pushedHistoryRef.current = false;
-        if (typeof window !== 'undefined' && window.history.state?.librarySheet) {
+        // Only pop history if this sheet is still the active history entry;
+        // prevents closing Drawer A from firing a popstate that closes newly-opened Drawer B.
+        if (
+          typeof window !== 'undefined' &&
+          window.history.state?.librarySheetId === sheetId
+        ) {
+          pendingProgrammaticPops += 1;
           window.history.back();
         }
       }
@@ -68,9 +88,16 @@ export function OverlaySheet({
       return;
     }
 
+    if (!sheetStack.includes(sheetId)) {
+      sheetStack.push(sheetId);
+    }
+
     if (typeof window !== 'undefined' && !pushedHistoryRef.current) {
       try {
-        window.history.pushState({ ...(window.history.state ?? {}), librarySheet: title }, '');
+        window.history.pushState(
+          { ...(window.history.state ?? {}), librarySheet: title, librarySheetId: sheetId },
+          '',
+        );
         pushedHistoryRef.current = true;
       } catch {
         pushedHistoryRef.current = false;
@@ -78,16 +105,24 @@ export function OverlaySheet({
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && sheetStack[sheetStack.length - 1] === sheetId) {
         requestClose();
       }
     };
 
     const handlePopState = () => {
+      if (pendingProgrammaticPops > 0) {
+        pendingProgrammaticPops -= 1;
+        return;
+      }
       if (!pushedHistoryRef.current) return;
+      if (sheetStack[sheetStack.length - 1] !== sheetId) return;
       if (isDirtyRef.current) {
         try {
-          window.history.pushState({ ...(window.history.state ?? {}), librarySheet: title }, '');
+          window.history.pushState(
+            { ...(window.history.state ?? {}), librarySheet: title, librarySheetId: sheetId },
+            '',
+          );
         } catch {
           // ignore
         }
@@ -100,13 +135,21 @@ export function OverlaySheet({
       onCloseRef.current();
     };
 
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    if (openBodyLockCount === 0) {
+      savedBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+    }
+    openBodyLockCount += 1;
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('popstate', handlePopState);
 
     return () => {
-      document.body.style.overflow = previousOverflow;
+      const idx = sheetStack.indexOf(sheetId);
+      if (idx !== -1) sheetStack.splice(idx, 1);
+      openBodyLockCount = Math.max(0, openBodyLockCount - 1);
+      if (openBodyLockCount === 0) {
+        document.body.style.overflow = savedBodyOverflow;
+      }
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('popstate', handlePopState);
     };

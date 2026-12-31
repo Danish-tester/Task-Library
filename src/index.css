@@ -50,44 +50,44 @@
   --saturn-ring-glow: rgba(23, 64, 38, 0.2);
 }
 
-/* ── Semantic Theme Tokens: Dark Oak (Deep Espresso Study + Luminous Brass & Emerald) ── */
+/* ── Semantic Theme Tokens: Deep Cosmic Library (Midnight Glass + Warm Oak & Antique Brass) ── */
 .dark {
   color-scheme: dark;
-  --ink-strong: #FAF3E8;
-  --ink-body: #E6DAC8;
-  --ink-muted: #BEB09B;
-  --ink-faint: #968975;
+  --ink-strong: #FAF4EA;
+  --ink-body: #E7DFD2;
+  --ink-muted: #B6AFA4;
+  --ink-faint: #847F77;
 
   --accent-forest: #5AC485;
   --accent-forest-hover: #70D499;
-  --accent-forest-soft: rgba(90, 196, 133, 0.19);
+  --accent-forest-soft: rgba(90, 196, 133, 0.18);
   --accent-slate: #82C2E3;
-  --accent-brass: #EAC572;
+  --accent-brass: #E6C16E;
   --accent-stamp: #F08A77;
 
-  --surface-paper: #191410;
-  --surface-card: #221B15;
-  --surface-elevated: #2C221A;
-  --surface-muted: #110E0B;
-  --surface-border: rgba(234, 197, 114, 0.24);
-  --surface-border-strong: rgba(90, 196, 133, 0.45);
+  --surface-paper: #10151F;
+  --surface-card: #141B27;
+  --surface-elevated: #192232;
+  --surface-muted: #0A0D13;
+  --surface-border: rgba(217, 181, 104, 0.18);
+  --surface-border-strong: rgba(230, 193, 110, 0.4);
 
-  --oak-frame-top: #493020;
-  --oak-frame-mid: #312015;
-  --oak-frame-bot: #1E130C;
-  --oak-frame-border: rgba(234, 197, 114, 0.34);
-  --oak-cavity-top: #17110C;
-  --oak-cavity-bot: #0E0A07;
-  --oak-plank-dark: rgba(20, 12, 7, 0.9);
-  --oak-plank-light: rgba(88, 56, 34, 0.78);
+  --oak-frame-top: #4B3221;
+  --oak-frame-mid: #322115;
+  --oak-frame-bot: #1D130C;
+  --oak-frame-border: rgba(217, 181, 104, 0.3);
+  --oak-cavity-top: #16110D;
+  --oak-cavity-bot: #0D0A07;
+  --oak-plank-dark: rgba(16, 10, 6, 0.92);
+  --oak-plank-light: rgba(92, 60, 36, 0.78);
   --oak-glow-shadow:
-    0 28px 56px -18px rgba(0, 0, 0, 0.84),
-    0 0 34px -8px rgba(234, 197, 114, 0.24),
-    0 0 48px -14px rgba(90, 196, 133, 0.18);
+    0 28px 56px -18px rgba(0, 0, 0, 0.85),
+    0 0 36px -10px rgba(217, 181, 104, 0.22),
+    0 0 44px -16px rgba(90, 196, 133, 0.15);
 
-  --brass-top: #E9C97E;
-  --brass-mid: #C49B4B;
-  --brass-bot: #8A6725;
+  --brass-top: #F2D283;
+  --brass-mid: #CFA44D;
+  --brass-bot: #946E27;
   --brass-ink: #120C06;
 
   --saturn-glow: rgba(234, 197, 114, 0.42);
@@ -119,34 +119,24 @@
     -webkit-tap-highlight-color: transparent;
   }
 
-  /* Restful midnight-sky + candle-lit dark oak study backdrop */
+  /* Deep cosmic midnight canvas with subtle nebula starlight */
   html.dark {
-    background-color: #0E1014;
+    background-color: #0B0E14;
     background-image:
-      /* Subtle distant starlight pinpoints outside the study window */
-      radial-gradient(1.1px 1.1px at 8% 12%, rgba(245, 236, 214, 0.58) 0%, transparent 100%),
+      radial-gradient(1.1px 1.1px at 8% 12%, rgba(245, 236, 214, 0.56) 0%, transparent 100%),
       radial-gradient(1px 1px at 22% 7%, rgba(245, 236, 214, 0.42) 0%, transparent 100%),
-      radial-gradient(1.2px 1.2px at 38% 16%, rgba(217, 181, 104, 0.48) 0%, transparent 100%),
-      radial-gradient(1px 1px at 56% 5%, rgba(245, 236, 214, 0.5) 0%, transparent 100%),
-      radial-gradient(1.2px 1.2px at 74% 11%, rgba(245, 236, 214, 0.44) 0%, transparent 100%),
-      radial-gradient(1px 1px at 89% 18%, rgba(217, 181, 104, 0.52) 0%, transparent 100%),
-      radial-gradient(1px 1px at 94% 6%, rgba(245, 236, 214, 0.4) 0%, transparent 100%),
-      radial-gradient(1px 1px at 14% 28%, rgba(245, 236, 214, 0.28) 0%, transparent 100%),
-      radial-gradient(1px 1px at 66% 24%, rgba(245, 236, 214, 0.26) 0%, transparent 100%),
-      radial-gradient(1px 1px at 82% 31%, rgba(79, 169, 117, 0.34) 0%, transparent 100%),
-      /* Warm brass lantern glow + midnight indigo zenith + botanical emerald depth */
-      radial-gradient(ellipse 80% 42% at 50% -4%, rgba(34, 48, 68, 0.56) 0%, transparent 72%),
-      radial-gradient(ellipse 58% 36% at 14% 18%, rgba(217, 181, 104, 0.12) 0%, transparent 70%),
-      radial-gradient(ellipse 68% 42% at 88% 96%, rgba(79, 169, 117, 0.14) 0%, transparent 72%),
-      /* Deep dark oak vertical grain */
-      repeating-linear-gradient(
-        90deg,
-        rgba(255, 236, 200, 0.014) 0px,
-        rgba(255, 236, 200, 0.014) 2px,
-        transparent 2px,
-        transparent 16px
-      ),
-      linear-gradient(180deg, #0D1118 0%, #14110E 36%, #17120E 100%);
+      radial-gradient(1.2px 1.2px at 38% 16%, rgba(217, 181, 104, 0.46) 0%, transparent 100%),
+      radial-gradient(1px 1px at 56% 5%, rgba(245, 236, 214, 0.48) 0%, transparent 100%),
+      radial-gradient(1.2px 1.2px at 74% 11%, rgba(245, 236, 214, 0.42) 0%, transparent 100%),
+      radial-gradient(1px 1px at 89% 18%, rgba(217, 181, 104, 0.5) 0%, transparent 100%),
+      radial-gradient(1px 1px at 94% 6%, rgba(245, 236, 214, 0.38) 0%, transparent 100%),
+      radial-gradient(1px 1px at 14% 38%, rgba(245, 236, 214, 0.25) 0%, transparent 100%),
+      radial-gradient(1px 1px at 66% 32%, rgba(245, 236, 214, 0.24) 0%, transparent 100%),
+      radial-gradient(1.1px 1.1px at 82% 44%, rgba(90, 196, 133, 0.32) 0%, transparent 100%),
+      radial-gradient(ellipse 85% 44% at 50% -6%, rgba(44, 62, 104, 0.42) 0%, transparent 72%),
+      radial-gradient(ellipse 52% 34% at 12% 20%, rgba(217, 181, 104, 0.1) 0%, transparent 70%),
+      radial-gradient(ellipse 64% 40% at 88% 96%, rgba(56, 128, 92, 0.13) 0%, transparent 72%),
+      linear-gradient(180deg, #0B0E14 0%, #0E131D 48%, #10141C 100%);
   }
 
   html.dark.glow-vivid {
@@ -205,11 +195,11 @@
 }
 
 .dark .library-glass {
-  background: rgba(26, 21, 17, 0.78);
-  border: 1px solid rgba(217, 181, 104, 0.18);
+  background: rgba(16, 21, 30, 0.78);
+  border: 1px solid rgba(217, 181, 104, 0.16);
   box-shadow:
     0 14px 32px -14px rgba(0, 0, 0, 0.68),
-    inset 0 1px 0 rgba(244, 236, 224, 0.06);
+    inset 0 1px 0 rgba(255, 248, 224, 0.06);
 }
 
 .glass-panel {
@@ -221,11 +211,52 @@
 }
 
 .dark .glass-panel {
-  background: rgba(28, 22, 18, 0.88);
-  border: 1px solid var(--surface-border);
+  background: rgba(16, 21, 30, 0.82);
+  border: 1px solid rgba(217, 181, 104, 0.16);
   box-shadow:
     0 14px 32px -14px rgba(0, 0, 0, 0.65),
-    inset 0 1px 0 rgba(217, 181, 104, 0.08);
+    inset 0 1px 0 rgba(255, 248, 224, 0.06);
+}
+
+/* Single-depth cosmic frosted glass panel for Galaxies feed & drawers */
+.cosmic-glass {
+  background: rgba(255, 253, 248, 0.88);
+  border: 1px solid rgba(92, 68, 44, 0.18);
+  box-shadow: 0 10px 26px -16px rgba(28, 38, 31, 0.16);
+}
+
+.dark .cosmic-glass {
+  background: rgba(16, 21, 30, 0.74);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(217, 181, 104, 0.16);
+  box-shadow:
+    0 14px 32px -18px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(255, 244, 214, 0.05);
+}
+
+/* Raised antique-brass Galaxies anchor button */
+.galaxy-anchor-btn {
+  background: linear-gradient(180deg, #F5DC96 0%, #D4A94E 55%, #A67E2B 100%);
+  color: #161006;
+  border: 1px solid rgba(255, 238, 190, 0.72);
+  box-shadow:
+    0 8px 20px -6px rgba(212, 169, 78, 0.52),
+    inset 0 1px 0 rgba(255, 250, 230, 0.88);
+}
+
+.galaxy-anchor-btn-idle {
+  background: linear-gradient(180deg, #FBF2DA 0%, #EEDBA9 100%);
+  color: #6B4D12;
+  border: 1px solid rgba(174, 131, 46, 0.52);
+  box-shadow: 0 4px 12px -4px rgba(102, 72, 24, 0.24);
+}
+
+.dark .galaxy-anchor-btn-idle {
+  background: linear-gradient(180deg, #252016 0%, #161820 100%);
+  color: #F2D68B;
+  border: 1px solid rgba(217, 181, 104, 0.44);
+  box-shadow: 0 6px 16px -6px rgba(0, 0, 0, 0.72);
 }
 
 /* Semantic surface card with subtle tactile paper/grain bevel & elevation */
@@ -1477,4 +1508,204 @@
 }
 .book-row-scroll::-webkit-scrollbar {
   display: none;
+}
+
+@keyframes cosmicMomentEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.cosmic-moment-enter {
+  animation: cosmicMomentEnter 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* ============================================================
+   STAR MAPPING BOARD & COSMIC GLOW TRANSITIONS
+   GPU-composited (transform / opacity) · honors lite & reduced motion
+   ============================================================ */
+@keyframes cosmicStarIgnite {
+  0% {
+    opacity: 0.4;
+    transform: scale(0.55) rotate(-18deg);
+  }
+  58% {
+    opacity: 1;
+    transform: scale(1.22) rotate(6deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes cosmicReticlePulse {
+  0%, 100% {
+    opacity: 0.42;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.92;
+    transform: scale(1.16);
+  }
+}
+
+@keyframes cosmicHorizonWarp {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes cosmicConstellationDrift {
+  0%, 100% {
+    opacity: 0.35;
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    opacity: 0.72;
+    transform: translate3d(0, -1.5px, 0);
+  }
+}
+
+@keyframes cosmicHaloExpand {
+  0% {
+    opacity: 0.75;
+    transform: scale(0.7);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.9);
+  }
+}
+
+.cosmic-star-ignite {
+  animation: cosmicStarIgnite 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+.cosmic-reticle-pulse {
+  animation: cosmicReticlePulse 2.6s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.cosmic-horizon-warp {
+  animation: cosmicHorizonWarp 300ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+.cosmic-halo-expand {
+  animation: cosmicHaloExpand 520ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.cosmic-starfield-dot {
+  animation: cosmicConstellationDrift 5.4s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+/* Star Mapping Board Surface */
+.star-map-board {
+  background-color: #090B0E;
+  background-image:
+    radial-gradient(ellipse 80% 52% at 14% 0%, rgba(214, 185, 122, 0.11) 0%, transparent 60%),
+    radial-gradient(ellipse 65% 44% at 88% 8%, rgba(244, 241, 234, 0.055) 0%, transparent 56%),
+    radial-gradient(circle at 50% 100%, rgba(214, 185, 122, 0.07) 0%, transparent 55%),
+    radial-gradient(rgba(244, 241, 234, 0.16) 0.7px, transparent 0.7px);
+  background-size: 100% 100%, 100% 100%, 100% 100%, 34px 34px;
+  border: 1px solid rgba(214, 185, 122, 0.22);
+  box-shadow:
+    0 24px 64px -26px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(244, 241, 234, 0.08);
+}
+
+html:not(.dark) .star-map-board {
+  background-color: #FBF9F5;
+  background-image:
+    radial-gradient(ellipse 80% 52% at 14% 0%, rgba(214, 185, 122, 0.16) 0%, transparent 58%),
+    radial-gradient(ellipse 65% 44% at 88% 8%, rgba(20, 22, 26, 0.035) 0%, transparent 56%),
+    radial-gradient(rgba(20, 22, 26, 0.11) 0.7px, transparent 0.7px);
+  background-size: 100% 100%, 100% 100%, 34px 34px;
+  border: 1px solid rgba(20, 22, 26, 0.12);
+  box-shadow:
+    0 20px 52px -28px rgba(20, 22, 26, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.star-map-sticky {
+  background-color: rgba(11, 13, 18, 0.96);
+}
+
+html:not(.dark) .star-map-sticky {
+  background-color: rgba(251, 249, 245, 0.96);
+}
+
+.star-map-node-done {
+  background: radial-gradient(circle at 38% 35%, #FFF9EA 0%, #E7CA89 48%, #B8934A 100%);
+  box-shadow:
+    0 0 0 1px rgba(231, 202, 137, 0.5),
+    0 0 14px rgba(214, 185, 122, 0.42);
+}
+
+html:not(.dark) .star-map-node-done {
+  background: radial-gradient(circle at 38% 35%, #2D323A 0%, #14161A 72%);
+  box-shadow:
+    0 0 0 1.5px rgba(140, 111, 52, 0.55),
+    0 2px 10px rgba(140, 111, 52, 0.22);
+}
+
+.cosmic-glow-btn {
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 220ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 180ms ease,
+    background-color 180ms ease;
+}
+
+.cosmic-glow-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 8px 24px -10px rgba(214, 185, 122, 0.42);
+}
+
+.cosmic-glow-btn:active {
+  transform: translateY(0) scale(0.98);
+}
+
+.lite-effects .cosmic-moment-enter,
+.lite-effects .cosmic-star-ignite,
+.lite-effects .cosmic-reticle-pulse,
+.lite-effects .cosmic-horizon-warp,
+.lite-effects .cosmic-halo-expand,
+.lite-effects .cosmic-starfield-dot,
+.effects-paused .cosmic-moment-enter,
+.effects-paused .cosmic-star-ignite,
+.effects-paused .cosmic-reticle-pulse,
+.effects-paused .cosmic-horizon-warp,
+.effects-paused .cosmic-halo-expand,
+.effects-paused .cosmic-starfield-dot {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cosmic-moment-enter,
+  .cosmic-star-ignite,
+  .cosmic-reticle-pulse,
+  .cosmic-horizon-warp,
+  .cosmic-halo-expand,
+  .cosmic-starfield-dot {
+    animation: none !important;
+  }
+  .cosmic-glow-btn:hover,
+  .cosmic-glow-btn:active {
+    transform: none !important;
+  }
 }

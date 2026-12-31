@@ -179,6 +179,8 @@ interface ProfileHubProps {
   onSetNotificationMode: (mode: NotificationMode) => void;
   onToggleLiteEffects: () => void;
   onReplayTour: () => void;
+  unlockedPlanetsCount?: number;
+  onOpenShowcase?: () => void;
   onExportData: () => void;
   onImportData: (rawJson: string) => void;
   onResetAppData: () => void;
@@ -230,6 +232,8 @@ export function ProfileHub({
   onSetNotificationMode,
   onToggleLiteEffects,
   onReplayTour,
+  unlockedPlanetsCount = 0,
+  onOpenShowcase,
   onExportData,
   onImportData,
   onResetAppData,
@@ -1950,6 +1954,28 @@ export function ProfileHub({
                     {liteEffects ? 'On' : 'Off'}
                   </span>
                 </button>
+
+                {onOpenShowcase && (
+                  <button
+                    type="button"
+                    data-testid="open-cosmic-showcase-btn"
+                    onClick={onOpenShowcase}
+                    className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[#FAF4E8]/75 dark:hover:bg-white/4 cursor-pointer transition-colors"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <Sparkles className="w-4 h-4 text-[#8C6828] dark:text-[#D6B97A] shrink-0" aria-hidden="true" />
+                      <div className="min-w-0">
+                        <p className="text-[13.5px] font-semibold text-[#1C261F] dark:text-[#F4ECE0]">
+                          Observatory &amp; 3D Guides
+                        </p>
+                        <p className="text-[11.5px] text-[#6E6050] dark:text-[#9A8F82]">
+                          {unlockedPlanetsCount}/8 milestone planets unlocked · Replay any tab animation
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronRight className="w-4 h-4 text-[#9B816A] dark:text-[#7E7468] shrink-0" aria-hidden="true" />
+                  </button>
+                )}
 
                 <button
                   type="button"

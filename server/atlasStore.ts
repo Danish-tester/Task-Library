@@ -181,6 +181,59 @@ export class AtlasExtrasStore {
     return { ok: true, status: 200, data: book };
   }
 
+  updateBook(
+    bookId: string,
+    actorId: string,
+    patch: { title?: unknown; topic?: unknown; description?: unknown; tasks?: unknown },
+  ): AtlasResult<SharedBookRecord> {
+    const book = this.state.books.find((b) => b.bookId === bookId);
+    if (!book) return { ok: false, status: 404, error: 'Routine book not found.' };
+    if (book.authorId !== actorId) {
+      return { ok: false, status: 403, error: 'Only the author can edit this routine book.' };
+    }
+    if (patch.title !== undefined) {
+      const nextTitle = cleanText(patch.title, 70);
+      if (nextTitle.length < 3) {
+        return { ok: false, status: 400, error: 'Give your routine book a title (3+ characters).' };
+      }
+      book.title = nextTitle;
+    }
+    if (patch.topic !== undefined) {
+      book.topic = cleanText(patch.topic, 32) || book.topic;
+    }
+    if (patch.description !== undefined) {
+      book.description = cleanText(patch.description, 220);
+    }
+    if (patch.tasks !== undefined) {
+      if (!Array.isArray(patch.tasks) || patch.tasks.length === 0) {
+        return { ok: false, status: 400, error: 'Include at least 1 task.' };
+      }
+      const nextTasks: SharedBookTask[] = [];
+      for (const rawTask of patch.tasks.slice(0, MAX_BOOK_TASKS)) {
+        if (!rawTask || typeof rawTask !== 'object') continue;
+        const t = rawTask as Record<string, unknown>;
+        const tTitle = cleanText(t.title, 80);
+        if (tTitle.length < 2) continue;
+        const rawDur =
+          typeof t.durationMinutes === 'number' ? t.durationMinutes : Number(t.durationMinutes);
+        const durationMinutes = Number.isFinite(rawDur)
+          ? Math.max(5, Math.min(240, Math.round(rawDur)))
+          : 30;
+        nextTasks.push({
+          title: tTitle,
+          time: cleanTime24(t.time),
+          durationMinutes,
+        });
+      }
+      if (nextTasks.length === 0) {
+        return { ok: false, status: 400, error: 'Include at least 1 valid task title.' };
+      }
+      book.tasks = nextTasks;
+    }
+    this.saveToDisk();
+    return { ok: true, status: 200, data: book };
+  }
+
   deleteBook(bookId: string, actorId: string): AtlasResult<{ deleted: boolean }> {
     const idx = this.state.books.findIndex((b) => b.bookId === bookId);
     if (idx === -1) return { ok: false, status: 404, error: 'Routine book not found.' };

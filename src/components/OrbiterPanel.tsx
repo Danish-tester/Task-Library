@@ -1,9 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle,
   BellRing,
-  Check,
-  Clock,
   Compass,
   Flame,
   Navigation,
@@ -13,14 +10,16 @@ import {
   Timer,
   Trash2,
   Trophy,
+  UserPlus,
   Users,
 } from 'lucide-react';
+import { fetchMemberCard, type MemberCardPayload } from '../utils/memberCardClient';
+import { toggleFollowMember } from '../utils/leaderboardClient';
 import type { TaskItem, WorkSchedule } from '../types/assistant';
 import type { PublicLeaderboardEntry } from '../utils/leaderboard';
 import type { XpSummaryPayload } from '../utils/leaderboardClient';
 import {
   buildFlightPlan,
-  detectBlockClashes,
   getOrbitWeekCountdown,
   type FlightPlanBlock,
   type OrbitRaceStanding,
@@ -36,7 +35,6 @@ import {
   type BinaryStarView,
   type ConstellationCupSnapshot,
 } from '../utils/universeCollabClient';
-import { OverlaySheet } from './OverlaySheet';
 
 interface RivalWithShield extends PublicLeaderboardEntry {
   orbitShieldActive?: boolean;
@@ -57,7 +55,9 @@ export interface OrbiterPanelProps {
   existingTasks: readonly TaskItem[];
   workSchedule?: WorkSchedule | null;
   localFallbackXp: number;
+  initialRivalId?: string | null;
   onJumpToRanks: () => void;
+  onAskSaturnRival?: (rivalName: string, xpGap: number) => void;
   onConfirmFlightPlan: (blocks: Array<{ title: string; time: string; durationMinutes: number; kind: FlightPlanBlock['kind'] }>) => void;
   onNotify?: (title: string, detail?: string, tone?: 'emerald' | 'amber' | 'indigo') => void;
 }
@@ -66,7 +66,9 @@ export function OrbiterPanel({
   existingTasks,
   workSchedule,
   localFallbackXp,
+  initialRivalId,
   onJumpToRanks,
+  onAskSaturnRival,
   onConfirmFlightPlan,
   onNotify,
 }: OrbiterPanelProps) {
@@ -79,10 +81,8 @@ export function OrbiterPanel({
   const [selfXpSummary, setSelfXpSummary] = useState<XpSummaryPayload | null>(null);
   const [dailyCapXp, setDailyCapXp] = useState(160);
   const [selectedRivalId, setSelectedRivalId] = useState<string | null>(null);
-
-  // Single-depth Flight Plan preview sheet (never auto-adds until Confirm)
-  const [planOpen, setPlanOpen] = useState(false);
-  const [draftBlocks, setDraftBlocks] = useState<FlightPlanBlock[]>([]);
+  const [scoutCard, setScoutCard] = useState<MemberCardPayload | null>(null);
+  const [followBusyId, setFollowBusyId] = useState<string | null>(null);
 
   // Phase 10: Binary Stars & Constellation Cup
   const [binaryPairs, setBinaryPairs] = useState<BinaryStarView[]>([]);
@@ -114,6 +114,9 @@ export function OrbiterPanel({
       setSelfXpSummary(data.selfXpSummary ?? null);
       setDailyCapXp(data.dailyCapXp || 160);
       setSelectedRivalId((prev) => {
+        if (initialRivalId && data.rivals.some((r) => r.libraryId === initialRivalId)) {
+          return initialRivalId;
+        }
         if (prev && data.rivals.some((r) => r.libraryId === prev)) return prev;
         return data.rivals[0]?.libraryId ?? null;
       });
@@ -137,11 +140,55 @@ export function OrbiterPanel({
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [initialRivalId]);
 
   useEffect(() => {
     void loadSummary();
   }, [loadSummary]);
+
+  useEffect(() => {
+    if (!initialRivalId) {
+      setScoutCard(null);
+      return;
+    }
+    if (rivals.some((r) => r.libraryId === initialRivalId)) {
+      setSelectedRivalId(initialRivalId);
+      setScoutCard(null);
+      return;
+    }
+    if (selfEntry && selfEntry.libraryId === initialRivalId) {
+      setScoutCard(null);
+      return;
+    }
+    let cancelled = false;
+    void fetchMemberCard(initialRivalId)
+      .then((card) => {
+        if (!cancelled && !card.isSelf) {
+          setScoutCard(card);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setScoutCard(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [initialRivalId, rivals, selfEntry]);
+
+  const handleFollowScout = async (targetLibraryId: string) => {
+    setFollowBusyId(targetLibraryId);
+    try {
+      await toggleFollowMember(targetLibraryId);
+      setScoutCard(null);
+      onNotify?.('Rival followed', 'Added to your Orbit head-to-head list.', 'emerald');
+      await loadSummary();
+      setSelectedRivalId(targetLibraryId);
+    } catch (err) {
+      onNotify?.('Could not follow rival', err instanceof Error ? err.message : 'Sign in to follow members.', 'amber');
+    } finally {
+      setFollowBusyId(null);
+    }
+  };
 
   const handlePairBinaryStar = async (targetLibraryId: string) => {
     if (!targetLibraryId) return;
@@ -211,45 +258,6 @@ export function OrbiterPanel({
     });
   }, [activeRival, selfSeasonXp, existingTasks, workSchedule]);
 
-  const openFlightPlan = () => {
-    if (!planPreview) return;
-    setDraftBlocks(planPreview.blocks);
-    setPlanOpen(true);
-  };
-
-  const updateBlockTime = (blockId: string, nextTime: string) => {
-    setDraftBlocks((prev) =>
-      prev.map((block) =>
-        block.id === blockId
-          ? {
-              ...block,
-              time: nextTime,
-              clash: detectBlockClashes(nextTime, block.durationMinutes, existingTasks),
-            }
-          : block,
-      ),
-    );
-  };
-
-  const handleConfirmPlan = () => {
-    if (draftBlocks.length === 0) return;
-    onConfirmFlightPlan(
-      draftBlocks.map((b) => ({
-        title: b.title,
-        time: b.time,
-        durationMinutes: b.durationMinutes,
-        kind: b.kind,
-      })),
-    );
-    setPlanOpen(false);
-    onNotify?.(
-      'Flight Plan added to Timetable',
-      `${draftBlocks.length} catch-up blocks scheduled.`,
-      'emerald',
-    );
-  };
-
-  const anyDraftClash = draftBlocks.some((b) => b.clash.hasClash);
   const myStanding = selfEntry
     ? standings.find((s) => s.entry.libraryId === selfEntry.libraryId) ?? null
     : null;
@@ -391,6 +399,50 @@ export function OrbiterPanel({
           </button>
         </div>
 
+        {scoutCard && (
+          <div
+            data-testid="orbiter-scout-card"
+            className="rounded-2xl bg-[#D6B97A]/10 dark:bg-[#D6B97A]/8 border border-[#D6B97A]/40 p-4 flex flex-col gap-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-[10.5px] font-mono uppercase tracking-[0.14em] text-[#8C6F34] dark:text-[#E7CA89]">
+                  Scouted Voyager · Not followed yet
+                </p>
+                <p className="font-display text-[19px] font-semibold text-[#1C261F] dark:text-[#F4ECE0]">
+                  {scoutCard.name}
+                </p>
+                <p className="text-[11.5px] font-mono text-[#6E6050] dark:text-[#A99F92]">
+                  {scoutCard.libraryId} · {scoutCard.xp} XP · {scoutCard.activeStreak}d streak · {scoutCard.batchTitle}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {selfEntry && (
+                  <button
+                    type="button"
+                    disabled={followBusyId === scoutCard.libraryId}
+                    onClick={() => void handleFollowScout(scoutCard.libraryId)}
+                    className="library-dark-btn min-h-[38px] px-3 rounded-xl text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Follow Rival</span>
+                  </button>
+                )}
+                {onAskSaturnRival && (
+                  <button
+                    type="button"
+                    onClick={() => onAskSaturnRival(scoutCard.name, scoutCard.xp - selfSeasonXp)}
+                    className="min-h-[38px] px-3 rounded-xl border border-[#D6B97A]/45 text-[12px] font-semibold text-[#1C261F] dark:text-[#F4F1EA] inline-flex items-center gap-1.5 cursor-pointer hover:bg-[#D6B97A]/12"
+                  >
+                    <span aria-hidden="true">🪐</span>
+                    <span>Analyze with Saturn</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
         {rivals.length === 0 ? (
           <div className="rounded-xl border border-dashed border-[#BFAD85]/55 dark:border-white/15 p-6 text-center flex flex-col items-center gap-2">
             <Navigation className="w-6 h-6 text-[#8E6747] dark:text-[#D9B568]" aria-hidden="true" />
@@ -486,18 +538,20 @@ export function OrbiterPanel({
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#8E6747]/15 dark:border-white/10">
                   <p className="text-[12.5px] text-[#4F4337] dark:text-[#C8BCAE]">
                     {planPreview.alreadyAhead
-                      ? `You are currently ahead of ${activeRival.name}. Preview a maintenance Flight Plan to hold your lead.`
-                      : `${planPreview.xpGap} XP behind — ~${planPreview.maxPaceDays}d at 160 XP/day cap (${planPreview.steadyPaceDays}d steady).`}
+                      ? `Ahead of ${activeRival.name} — protect your daily streak cadence.`
+                      : `${planPreview.xpGap} XP gap · ~${planPreview.maxPaceDays}d at daily cap (${planPreview.steadyPaceDays}d steady).`}
                   </p>
-                  <button
-                    type="button"
-                    data-testid="open-flight-plan-btn"
-                    onClick={openFlightPlan}
-                    className="library-dark-btn min-h-[44px] px-4 rounded-xl text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-                  >
-                    <Navigation className="w-4 h-4" aria-hidden="true" />
-                    <span>Build Flight Plan</span>
-                  </button>
+                  {onAskSaturnRival && (
+                    <button
+                      type="button"
+                      data-testid="ask-saturn-rival-btn"
+                      onClick={() => onAskSaturnRival(activeRival.name, planPreview.xpGap)}
+                      className="library-dark-btn min-h-[42px] px-4 rounded-xl text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    >
+                      <span aria-hidden="true">🪐</span>
+                      <span>Analyze with Saturn</span>
+                    </button>
+                  )}
                 </div>
               </div>
             )}
@@ -642,98 +696,6 @@ export function OrbiterPanel({
           </p>
         )}
       </section>
-
-      {/* Single-Depth Flight Plan Preview Sheet */}
-      {planOpen && activeRival && planPreview && (
-        <OverlaySheet
-          open={planOpen}
-          onClose={() => setPlanOpen(false)}
-          title={`Flight Plan vs ${activeRival.name}`}
-          subtitle={
-            planPreview.alreadyAhead
-              ? 'Preview maintenance blocks before adding to your Timetable.'
-              : `${planPreview.xpGap} XP gap · ${planPreview.maxPaceDays}d at 160 XP/day cap. Nothing is added until you confirm.`
-          }
-        >
-          <div className="flex flex-col gap-4 p-4 sm:p-5">
-            {anyDraftClash && (
-              <div
-                role="alert"
-                className="rounded-xl bg-[#A63A2B]/12 border border-[#A63A2B]/35 px-3.5 py-2.5 flex items-start gap-2 text-[12.5px] text-[#A63A2B] dark:text-[#F5A89C]"
-              >
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-                <span>
-                  One or more suggested times overlap your current Timetable. Adjust the start time below or confirm anyway.
-                </span>
-              </div>
-            )}
-
-            <div className="flex flex-col gap-2.5">
-              {draftBlocks.map((block) => (
-                <div
-                  key={block.id}
-                  data-testid="flight-plan-block"
-                  className={`rounded-xl p-3 border flex flex-col gap-2 ${
-                    block.clash.hasClash
-                      ? 'border-[#A63A2B]/45 bg-[#A63A2B]/6'
-                      : 'border-[#BFAD85]/40 dark:border-white/10 bg-[#FAF6EE] dark:bg-[#161B25]'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="text-[13.5px] font-semibold text-[#1C261F] dark:text-[#F4ECE0] truncate">
-                        {block.title}
-                      </p>
-                      <p className="text-[11.5px] font-mono text-[#6E6050] dark:text-[#A99F92]">
-                        {block.durationMinutes} min · est. +{block.estimatedXp} XP
-                      </p>
-                    </div>
-                    <label className="inline-flex items-center gap-1.5 text-[11.5px] font-mono shrink-0">
-                      <Clock className="w-3.5 h-3.5 text-[#6E6050]" aria-hidden="true" />
-                      <input
-                        type="time"
-                        aria-label={`Start time for ${block.title}`}
-                        value={block.time}
-                        onChange={(e) => updateBlockTime(block.id, e.target.value)}
-                        className="themed-input min-h-[38px] px-2 rounded-lg text-[12px]"
-                      />
-                    </label>
-                  </div>
-                  {block.clash.hasClash && (
-                    <p className="text-[11.5px] text-[#A63A2B] dark:text-[#F5A89C]">
-                      Overlaps: {block.clash.clashTitles.join(', ')}
-                    </p>
-                  )}
-                </div>
-              ))}
-            </div>
-
-            <div className="pt-3 border-t border-[#8E6747]/15 dark:border-white/10 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[12px] font-mono text-[#6E6050] dark:text-[#A99F92]">
-                Est. total: +{draftBlocks.reduce((s, b) => s + b.estimatedXp, 0)} XP today
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setPlanOpen(false)}
-                  className="min-h-[44px] px-4 rounded-xl bg-[#EFE8DA] dark:bg-[#1E222A] text-[13px] font-semibold cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  data-testid="confirm-flight-plan-btn"
-                  onClick={handleConfirmPlan}
-                  className="library-dark-btn min-h-[44px] px-4 rounded-xl text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Check className="w-4 h-4" aria-hidden="true" />
-                  <span>Confirm &amp; Add</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </OverlaySheet>
-      )}
     </div>
   );
 }

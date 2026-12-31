@@ -313,12 +313,13 @@ function formatBytes(bytes: number): string {
 export default function AdminPanel() {
   const [checkingStatus, setCheckingStatus] = useState(true);
   const [envConfigured, setEnvConfigured] = useState(false);
-  const [emailConfigured, setEmailConfigured] = useState(false);
-  const [passwordConfigured, setPasswordConfigured] = useState(false);
+  const [claimedConfigured, setClaimedConfigured] = useState(false);
+  const [needsSetup, setNeedsSetup] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
 
-  const [emailInput, setEmailInput] = useState('');
+  const [nameInput, setNameInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
   const [submittingAuth, setSubmittingAuth] = useState(false);
 
@@ -378,13 +379,13 @@ export default function AdminPanel() {
       if (res.ok) {
         const data = (await res.json()) as {
           envConfigured?: boolean;
-          emailConfigured?: boolean;
-          passwordConfigured?: boolean;
+          claimedConfigured?: boolean;
+          needsSetup?: boolean;
           authenticated?: boolean;
         };
         setEnvConfigured(Boolean(data.envConfigured));
-        setEmailConfigured(Boolean(data.emailConfigured));
-        setPasswordConfigured(Boolean(data.passwordConfigured));
+        setClaimedConfigured(Boolean(data.claimedConfigured));
+        setNeedsSetup(Boolean(data.needsSetup));
         setAuthenticated(Boolean(data.authenticated));
       }
     } catch {
@@ -435,30 +436,46 @@ export default function AdminPanel() {
   const handleLoginSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setAuthError(null);
-    const email = emailInput.trim();
+    const name = nameInput.trim();
     const password = passwordInput.trim();
-    if (!email || !password) {
-      setAuthError('Enter both admin email and password.');
+    if (!name || !password) {
+      setAuthError('Enter both admin name and password.');
       return;
+    }
+    if (needsSetup) {
+      if (password.length < 8) {
+        setAuthError('Choose a password with at least 8 characters.');
+        return;
+      }
+      if (password !== confirmPasswordInput.trim()) {
+        setAuthError('Passwords do not match.');
+        return;
+      }
     }
     setSubmittingAuth(true);
     try {
-      const res = await fetch('/api/admin/login', {
+      const endpoint = needsSetup ? '/api/admin/setup' : '/api/admin/login';
+      const res = await fetch(endpoint, {
         method: 'POST',
         cache: 'no-store',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ name, password }),
       });
       const data = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
         error?: string;
       };
       if (!res.ok || !data.ok) {
-        setAuthError(data.error || 'Incorrect admin email or password.');
+        setAuthError(
+          data.error || (needsSetup ? 'Could not claim admin console.' : 'Incorrect admin name or password.'),
+        );
         return;
       }
       setPasswordInput('');
+      setConfirmPasswordInput('');
+      setNeedsSetup(false);
+      if (!envConfigured) setClaimedConfigured(true);
       setAuthenticated(true);
     } catch {
       setAuthError('Could not reach the server. Please try again.');
@@ -718,101 +735,126 @@ export default function AdminPanel() {
     return { totalTasks, completedTasks, focusMinutes, pct };
   }, [overview?.testers]);
 
-  // --- Fail-Closed Email & Password Admin Gate ---
+  // --- Hidden Minimalist Obsidian & Champagne-Gold Admin Gate ---
   if (!authenticated) {
     return (
-      <div className="min-h-[100dvh] bg-[#F5EFE6] dark:bg-[#0D1118] text-[#1C261F] dark:text-[#F4ECE0] flex items-center justify-center p-4">
+      <div className="min-h-[100dvh] bg-[#090B0E] text-[#F4F1EA] flex items-center justify-center p-4 relative overflow-hidden">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0"
+          style={{
+            backgroundImage:
+              'radial-gradient(ellipse 68% 50% at 50% 18%, rgba(214,185,122,0.12) 0%, transparent 62%), radial-gradient(rgba(244,241,234,0.12) 0.7px, transparent 0.7px)',
+            backgroundSize: '100% 100%, 38px 38px',
+          }}
+        />
         <div
           data-testid="admin-login-gate"
-          className="w-full max-w-[430px] rounded-2xl bg-[#FFFDF8] dark:bg-[#151A22] border border-[#8E6747]/26 dark:border-[#D9B568]/24 shadow-[0_24px_60px_-20px_rgba(28,38,31,0.24)] p-6 sm:p-7 flex flex-col gap-5"
+          className="cosmic-moment-enter relative w-full max-w-[430px] rounded-[24px] bg-[#0E1117]/95 border border-[#D6B97A]/26 shadow-[0_32px_90px_-24px_rgba(0,0,0,0.86)] p-6 sm:p-8 flex flex-col gap-5"
         >
-          <div className="flex items-center gap-3">
-            <span className="w-11 h-11 rounded-xl bg-[#1D4A2E] dark:bg-[#233E2F] text-[#FAF6EE] dark:text-[#6EE09A] inline-flex items-center justify-center shrink-0">
+          <div className="flex items-center gap-3.5">
+            <span className="w-11 h-11 rounded-xl bg-[#D6B97A]/14 border border-[#D6B97A]/35 text-[#E7CA89] inline-flex items-center justify-center shrink-0">
               <Shield className="w-5 h-5" aria-hidden="true" />
             </span>
             <div>
-              <h1 className="font-display text-[23px] leading-tight font-semibold">
+              <h1 className="font-display text-[24px] leading-tight font-medium text-[#F4F1EA]">
                 Command Console
               </h1>
-              <p className="text-[12.5px] text-[#6E6050] dark:text-[#9A8F82]">
-                Task Library · Private Organizer Access
+              <p className="font-mono text-[11px] uppercase tracking-[0.16em] text-[#D6B97A]/85 mt-0.5">
+                {needsSetup ? 'First-Run Owner Setup' : 'Private Organizer Access'}
               </p>
             </div>
           </div>
 
           {checkingStatus ? (
-            <div className="py-8 flex items-center justify-center gap-2 text-[13px] text-[#6E6050] dark:text-[#9A8F82]">
-              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-              <span>Checking server configuration...</span>
-            </div>
-          ) : !envConfigured ? (
-            <div
-              data-testid="admin-env-missing-notice"
-              className="rounded-xl bg-[#FFF6EA] dark:bg-[#2A2013] border border-[#B99242]/40 p-4 flex flex-col gap-2 text-[12.5px] leading-relaxed text-[#5C4115] dark:text-[#F4D392]"
-            >
-              <div className="flex items-center gap-2 font-semibold">
-                <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
-                <span>Console locked until secrets are set</span>
-              </div>
-              <p>
-                Configure both <code className="font-mono font-semibold">ADMIN_EMAIL</code> and{' '}
-                <code className="font-mono font-semibold">ADMIN_PASSWORD</code> in your server secrets panel, then restart the app.
-              </p>
-              <p className="font-mono text-[11px] opacity-85">
-                ADMIN_EMAIL: {emailConfigured ? 'Set' : 'Missing'} · ADMIN_PASSWORD: {passwordConfigured ? 'Set' : 'Missing'}
-              </p>
+            <div className="py-10 flex items-center justify-center gap-2 text-[13px] text-[#A8A39A]">
+              <Loader2 className="w-4 h-4 animate-spin text-[#D6B97A]" aria-hidden="true" />
+              <span>Checking console status...</span>
             </div>
           ) : (
             <form onSubmit={(e) => void handleLoginSubmit(e)} className="flex flex-col gap-3.5">
+              {needsSetup && (
+                <div
+                  data-testid="admin-setup-notice"
+                  className="rounded-xl bg-[#D6B97A]/10 border border-[#D6B97A]/30 p-3.5 text-[12.5px] leading-relaxed text-[#E7CA89]"
+                >
+                  Claim your private admin login once. Your password is salted and hashed with scrypt on the server, and this setup form locks permanently after saving.
+                </div>
+              )}
+
               <div className="flex flex-col gap-1.5">
                 <label
-                  htmlFor="admin-email-input"
-                  className="text-[12px] font-semibold text-[#3E3328] dark:text-[#DDD2C1]"
+                  htmlFor="admin-name-input"
+                  className="text-[12px] font-medium text-[#D6D0C5]"
                 >
-                  Admin Email
+                  Admin Name
                 </label>
                 <input
-                  id="admin-email-input"
-                  data-testid="admin-email-input"
-                  type="email"
+                  id="admin-name-input"
+                  data-testid="admin-name-input"
+                  type="text"
                   autoComplete="username"
-                  value={emailInput}
+                  value={nameInput}
                   onChange={(e) => {
-                    setEmailInput(e.target.value);
+                    setNameInput(e.target.value);
                     if (authError) setAuthError(null);
                   }}
-                  placeholder="Enter your organizer email"
-                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#FAF6EE] dark:bg-[#0F141C] border border-[#8E6747]/30 dark:border-white/14 text-[14px] focus:outline-none focus:ring-2 focus:ring-[#1D4A2E]/40 dark:focus:ring-[#D9B568]/40"
+                  placeholder={needsSetup ? 'Choose your admin name' : 'Enter your admin name'}
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#090B0E] border border-[#F4F1EA]/16 text-[14px] text-[#F4F1EA] placeholder:text-[#6E6A63] focus:outline-none focus:border-[#D6B97A]/70 focus:ring-2 focus:ring-[#D6B97A]/25"
                 />
               </div>
 
               <div className="flex flex-col gap-1.5">
                 <label
                   htmlFor="admin-password-input"
-                  className="text-[12px] font-semibold text-[#3E3328] dark:text-[#DDD2C1]"
+                  className="text-[12px] font-medium text-[#D6D0C5]"
                 >
-                  Admin Password
+                  Password
                 </label>
                 <input
                   id="admin-password-input"
                   data-testid="admin-password-input"
                   type="password"
-                  autoComplete="current-password"
+                  autoComplete={needsSetup ? 'new-password' : 'current-password'}
                   value={passwordInput}
                   onChange={(e) => {
                     setPasswordInput(e.target.value);
                     if (authError) setAuthError(null);
                   }}
-                  placeholder="Enter your admin password"
-                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#FAF6EE] dark:bg-[#0F141C] border border-[#8E6747]/30 dark:border-white/14 text-[14px] focus:outline-none focus:ring-2 focus:ring-[#1D4A2E]/40 dark:focus:ring-[#D9B568]/40"
+                  placeholder={needsSetup ? 'Create a strong password (8+ chars)' : 'Enter your password'}
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#090B0E] border border-[#F4F1EA]/16 text-[14px] text-[#F4F1EA] placeholder:text-[#6E6A63] focus:outline-none focus:border-[#D6B97A]/70 focus:ring-2 focus:ring-[#D6B97A]/25"
                 />
               </div>
+
+              {needsSetup && (
+                <div className="flex flex-col gap-1.5">
+                  <label
+                    htmlFor="admin-password-confirm-input"
+                    className="text-[12px] font-medium text-[#D6D0C5]"
+                  >
+                    Confirm Password
+                  </label>
+                  <input
+                    id="admin-password-confirm-input"
+                    data-testid="admin-password-confirm-input"
+                    type="password"
+                    autoComplete="new-password"
+                    value={confirmPasswordInput}
+                    onChange={(e) => {
+                      setConfirmPasswordInput(e.target.value);
+                      if (authError) setAuthError(null);
+                    }}
+                    placeholder="Repeat your password"
+                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#090B0E] border border-[#F4F1EA]/16 text-[14px] text-[#F4F1EA] placeholder:text-[#6E6A63] focus:outline-none focus:border-[#D6B97A]/70 focus:ring-2 focus:ring-[#D6B97A]/25"
+                  />
+                </div>
+              )}
 
               {authError && (
                 <p
                   role="alert"
                   data-testid="admin-auth-error"
-                  className="rounded-xl bg-[#FFF5F2] dark:bg-[#331B17] border border-[#A63A2B]/30 px-3 py-2 text-[12.5px] font-medium text-[#A63A2B] dark:text-[#F2A391]"
+                  className="rounded-xl bg-[#3A1A16]/85 border border-[#C95C49]/45 px-3 py-2 text-[12.5px] font-medium text-[#F5B2A5]"
                 >
                   {authError}
                 </p>
@@ -822,29 +864,34 @@ export default function AdminPanel() {
                 type="submit"
                 data-testid="admin-submit-btn"
                 disabled={submittingAuth}
-                className="w-full min-h-[46px] rounded-xl bg-[#1D4A2E] hover:bg-[#163A24] text-[#FAF6EE] text-[14px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 transition-colors"
+                className="cosmic-glow-btn w-full min-h-[46px] rounded-xl bg-[#F4F1EA] hover:bg-[#E7CA89] text-[#090B0E] text-[14px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
               >
                 {submittingAuth ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                    <span>Verifying...</span>
+                    <span>{needsSetup ? 'Securing console...' : 'Verifying...'}</span>
                   </>
                 ) : (
                   <>
                     <Lock className="w-4 h-4" aria-hidden="true" />
-                    <span>Sign In to Console</span>
+                    <span>{needsSetup ? 'Claim Admin Console' : 'Sign In'}</span>
                   </>
                 )}
               </button>
-              <p className="text-[11px] text-center text-[#7E6C59] dark:text-[#8E8477]">
-                Protected by HttpOnly session cookie and server secrets.
+
+              <p className="text-[11px] text-center text-[#8B867D]">
+                {envConfigured
+                  ? 'Verified against server environment secrets with HttpOnly cookies.'
+                  : claimedConfigured
+                    ? 'Verified via scrypt hash and HttpOnly session cookie.'
+                    : 'Set ADMIN_USERNAME and ADMIN_PASSWORD in Secrets anytime to override.'}
               </p>
             </form>
           )}
 
           <a
             href="/"
-            className="inline-flex items-center justify-center gap-1.5 text-[12.5px] font-semibold text-[#5C4939] dark:text-[#B9AFA2] hover:underline pt-2 border-t border-[#8E6747]/15 dark:border-white/10"
+            className="inline-flex items-center justify-center gap-1.5 text-[12.5px] font-medium text-[#A8A39A] hover:text-[#F4F1EA] pt-3 border-t border-[#F4F1EA]/10 transition-colors"
           >
             <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Back to Task Library</span>
@@ -1703,9 +1750,9 @@ export default function AdminPanel() {
                 {overview?.securityChecklist && (
                   <ul className="divide-y divide-[#8E6747]/12 dark:divide-white/8 text-[13px]">
                     {[
-                      { label: 'ADMIN_EMAIL configured in server secrets', ok: overview.securityChecklist.adminEmailConfigured },
-                      { label: 'ADMIN_PASSWORD configured in server secrets', ok: overview.securityChecklist.adminPasswordConfigured },
-                      { label: 'Open setup route permanently removed (fail-closed)', ok: overview.securityChecklist.failClosedSetupRemoved },
+                      { label: 'Admin identity configured (ADMIN_USERNAME / EMAIL or claim)', ok: overview.securityChecklist.adminEmailConfigured },
+                      { label: 'Admin password configured (env or scrypt claim)', ok: overview.securityChecklist.adminPasswordConfigured },
+                      { label: 'One-time setup locks automatically once claimed', ok: overview.securityChecklist.failClosedSetupRemoved },
                       { label: 'HttpOnly admin session cookie active', ok: overview.securityChecklist.httpOnlyAdminCookie },
                       { label: 'User passwords salted & hashed with scrypt', ok: overview.securityChecklist.scryptUserPasswords },
                       { label: 'Same-origin CSRF guard active on API routes', ok: overview.securityChecklist.sameOriginGuardActive },

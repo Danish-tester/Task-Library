@@ -2,17 +2,19 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { getDataDir } from './accessStore.ts';
+import { validateLocalMediaUrl } from './mediaStore.ts';
 
-/** User-requested 48-hour expiry for Transmissions, Flares, and Stardust Notes. */
+/** Strict 48-hour expiry for posts, stories, and notes unless explicitly saved as a Keeper (max 20 total/user). */
 export const CONTENT_TTL_HOURS = 48;
 export const CONTENT_TTL_MS = CONTENT_TTL_HOURS * 60 * 60 * 1000;
+export const MAX_KEEPERS_PER_USER = 20;
 
-export const MAX_TRANSMISSIONS_PER_DAY = 6;
-export const MAX_FLARES_PER_DAY = 5;
-export const POST_COOLDOWN_MS = 10_000;
-export const MAX_TRANSMISSION_CHARS = 500;
-export const MAX_COMMENT_CHARS = 200;
-export const MAX_COMMENTS_PER_POST = 50;
+export const MAX_TRANSMISSIONS_PER_DAY = 10;
+export const MAX_FLARES_PER_DAY = 8;
+export const POST_COOLDOWN_MS = 5_000;
+export const MAX_TRANSMISSION_CHARS = 600;
+export const MAX_COMMENT_CHARS = 240;
+export const MAX_COMMENTS_PER_POST = 100;
 export const MAX_FLARE_CHARS = 240;
 export const MAX_STARDUST_NOTE_CHARS = 60;
 
@@ -41,6 +43,7 @@ export interface TransmissionComment {
   authorId: string;
   authorName: string;
   text: string;
+  replyToId?: string;
   isHelpful: boolean;
   createdAt: string;
 }
@@ -53,11 +56,13 @@ export interface TransmissionRecord {
   authorRole: 'keeper' | 'voyager';
   kind: TransmissionKind;
   text: string;
+  imageUrl?: string;
+  permanent?: boolean;
   pollOptions?: PollOption[];
   reactions: Record<ReactionKind, string[]>;
   comments: TransmissionComment[];
   createdAt: string;
-  expiresAt: string;
+  expiresAt?: string | null;
 }
 
 export interface FlareRecord {
@@ -66,6 +71,7 @@ export interface FlareRecord {
   authorId: string;
   authorName: string;
   text: string;
+  imageUrl?: string;
   accent: 'emerald' | 'brass' | 'indigo' | 'coral';
   seenBy: string[];
   createdAt: string;
@@ -144,11 +150,17 @@ function newId(prefix: string): string {
 export class UniverseSocialStore {
   private readonly filePath: string;
   private readonly clock: () => number;
+  private readonly onDeleteMedia?: (url: string) => void;
   private state: SocialState;
 
-  constructor(customFilePath?: string, clock?: () => number) {
+  constructor(
+    customFilePath?: string,
+    clock?: () => number,
+    onDeleteMedia?: (url: string) => void,
+  ) {
     this.filePath = customFilePath ?? path.join(getDataDir(), 'universe-social.json');
     this.clock = clock ?? (() => Date.now());
+    this.onDeleteMedia = onDeleteMedia;
     this.state = this.loadFromDisk();
   }
 
@@ -191,12 +203,19 @@ export class UniverseSocialStore {
       this.state.flares.length +
       Object.keys(this.state.notes).length;
 
-    this.state.transmissions = this.state.transmissions.filter(
-      (t) => Date.parse(t.expiresAt) > nowMs,
-    );
-    this.state.flares = this.state.flares.filter(
-      (f) => Date.parse(f.expiresAt) > nowMs,
-    );
+    const removedMedia: string[] = [];
+    this.state.transmissions = this.state.transmissions.filter((t) => {
+      if (t.permanent) return true;
+      if (!t.expiresAt) return true;
+      const alive = Date.parse(t.expiresAt) > nowMs;
+      if (!alive && t.imageUrl) removedMedia.push(t.imageUrl);
+      return alive;
+    });
+    this.state.flares = this.state.flares.filter((f) => {
+      const alive = Date.parse(f.expiresAt) > nowMs;
+      if (!alive && f.imageUrl) removedMedia.push(f.imageUrl);
+      return alive;
+    });
     for (const [key, note] of Object.entries(this.state.notes)) {
       if (Date.parse(note.expiresAt) <= nowMs) {
         delete this.state.notes[key];
@@ -208,8 +227,22 @@ export class UniverseSocialStore {
       this.state.flares.length +
       Object.keys(this.state.notes).length;
     const removed = before - after;
-    if (removed > 0) this.saveToDisk();
+    if (removed > 0) {
+      this.saveToDisk();
+      if (this.onDeleteMedia) {
+        for (const url of removedMedia) {
+          this.onDeleteMedia(url);
+        }
+      }
+    }
     return removed;
+  }
+
+  countKeepersForUser(userId: string): number {
+    this.pruneExpired();
+    return this.state.transmissions.filter(
+      (t) => t.authorId === userId && Boolean(t.permanent),
+    ).length;
   }
 
   getBlockedIds(userId: string): string[] {
@@ -305,6 +338,8 @@ export class UniverseSocialStore {
     ttlHours: number;
     remainingPostsToday: number;
     remainingFlaresToday: number;
+    keeperCount: number;
+    keeperLimit: number;
   } {
     this.pruneExpired();
     const blocked = new Set(this.state.blocks[params.viewerId] ?? []);
@@ -348,6 +383,10 @@ export class UniverseSocialStore {
     const fRec = this.state.dailyFlareCounts[params.viewerId];
     const usedFlares = fRec && fRec.day === day ? fRec.count : 0;
 
+    const keeperCount = this.state.transmissions.filter(
+      (t) => t.authorId === params.viewerId && Boolean(t.permanent),
+    ).length;
+
     return {
       transmissions,
       flares,
@@ -355,6 +394,8 @@ export class UniverseSocialStore {
       ttlHours: CONTENT_TTL_HOURS,
       remainingPostsToday: Math.max(0, MAX_TRANSMISSIONS_PER_DAY - usedPosts),
       remainingFlaresToday: Math.max(0, MAX_FLARES_PER_DAY - usedFlares),
+      keeperCount,
+      keeperLimit: MAX_KEEPERS_PER_USER,
     };
   }
 
@@ -394,6 +435,8 @@ export class UniverseSocialStore {
     authorRole: 'keeper' | 'voyager';
     kind: unknown;
     text: unknown;
+    imageUrl?: unknown;
+    permanent?: boolean;
     pollOptions?: unknown;
   }): SocialResult<TransmissionRecord> {
     this.pruneExpired();
@@ -405,7 +448,7 @@ export class UniverseSocialStore {
         return {
           ok: false,
           status: 429,
-          error: `Daily limit reached (${MAX_TRANSMISSIONS_PER_DAY} Transmissions/day).`,
+          error: `Daily limit reached (${MAX_TRANSMISSIONS_PER_DAY} posts/day).`,
         };
       }
       if (nowMs - rate.lastAtMs < POST_COOLDOWN_MS) {
@@ -422,8 +465,9 @@ export class UniverseSocialStore {
         ? (params.kind as TransmissionKind)
         : 'update';
     const text = cleanText(params.text, MAX_TRANSMISSION_CHARS);
-    if (!text) {
-      return { ok: false, status: 400, error: 'Write a message before posting.' };
+    const safeImageUrl = validateLocalMediaUrl(params.imageUrl);
+    if (!text && !safeImageUrl) {
+      return { ok: false, status: 400, error: 'Write a caption or attach a photo before posting.' };
     }
 
     let pollOptions: PollOption[] | undefined;
@@ -439,6 +483,17 @@ export class UniverseSocialStore {
       pollOptions = cleaned.map((opt) => ({ text: opt, voterIds: [] }));
     }
 
+    const wantsPermanent = params.permanent === true;
+    if (wantsPermanent) {
+      const currentKeepers = this.countKeepersForUser(params.authorId);
+      if (currentKeepers >= MAX_KEEPERS_PER_USER) {
+        return {
+          ok: false,
+          status: 409,
+          error: `Keeper archive is full (${MAX_KEEPERS_PER_USER}/${MAX_KEEPERS_PER_USER}). Unkeep a post first.`,
+        };
+      }
+    }
     const post: TransmissionRecord = {
       id: newId('tx'),
       universeId: params.universeId,
@@ -447,11 +502,13 @@ export class UniverseSocialStore {
       authorRole: params.authorRole,
       kind,
       text,
+      ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
+      permanent: wantsPermanent,
       ...(pollOptions ? { pollOptions } : {}),
       reactions: { spark: [], orbit: [], salute: [], calm: [] },
       comments: [],
       createdAt: new Date(nowMs).toISOString(),
-      expiresAt: new Date(nowMs + CONTENT_TTL_MS).toISOString(),
+      expiresAt: wantsPermanent ? null : new Date(nowMs + CONTENT_TTL_MS).toISOString(),
     };
 
     this.state.transmissions.unshift(post);
@@ -478,9 +535,56 @@ export class UniverseSocialStore {
     if (post.authorId !== params.actorId && !params.actorIsKeeper) {
       return { ok: false, status: 403, error: 'Only the author or Keeper can delete this.' };
     }
-    this.state.transmissions.splice(idx, 1);
+    const removed = this.state.transmissions.splice(idx, 1)[0];
     this.saveToDisk();
+    if (removed?.imageUrl && this.onDeleteMedia) {
+      this.onDeleteMedia(removed.imageUrl);
+    }
     return { ok: true, status: 200, data: { deleted: true } };
+  }
+
+  toggleKeeper(params: {
+    universeId: string;
+    postId: string;
+    actorId: string;
+    keep?: boolean;
+  }): SocialResult<{ transmission: TransmissionRecord; keeperCount: number; keeperLimit: number }> {
+    this.pruneExpired();
+    const post = this.state.transmissions.find(
+      (t) => t.id === params.postId && t.universeId === params.universeId,
+    );
+    if (!post) {
+      return { ok: false, status: 404, error: 'Transmission expired or not found.' };
+    }
+    if (post.authorId !== params.actorId) {
+      return { ok: false, status: 403, error: 'Only the post author can save or release a Keeper.' };
+    }
+    const nextKeep = typeof params.keep === 'boolean' ? params.keep : !Boolean(post.permanent);
+    if (nextKeep && !post.permanent) {
+      const currentKeepers = this.countKeepersForUser(params.actorId);
+      if (currentKeepers >= MAX_KEEPERS_PER_USER) {
+        return {
+          ok: false,
+          status: 409,
+          error: `Keeper archive is full (${MAX_KEEPERS_PER_USER}/${MAX_KEEPERS_PER_USER}). Release one to keep this post.`,
+        };
+      }
+      post.permanent = true;
+      post.expiresAt = null;
+    } else if (!nextKeep && post.permanent) {
+      post.permanent = false;
+      post.expiresAt = new Date(this.clock() + CONTENT_TTL_MS).toISOString();
+    }
+    this.saveToDisk();
+    return {
+      ok: true,
+      status: 200,
+      data: {
+        transmission: post,
+        keeperCount: this.countKeepersForUser(params.actorId),
+        keeperLimit: MAX_KEEPERS_PER_USER,
+      },
+    };
   }
 
   toggleReaction(params: {
@@ -538,23 +642,29 @@ export class UniverseSocialStore {
     authorId: string;
     authorName: string;
     text: unknown;
+    replyToId?: unknown;
   }): SocialResult<TransmissionRecord> {
     this.pruneExpired();
     const post = this.state.transmissions.find(
       (t) => t.id === params.postId && t.universeId === params.universeId,
     );
-    if (!post) return { ok: false, status: 404, error: 'Transmission expired or not found.' };
+    if (!post) return { ok: false, status: 404, error: 'Post not found.' };
     if (post.comments.length >= MAX_COMMENTS_PER_POST) {
-      return { ok: false, status: 429, error: 'Comment limit reached on this Transmission.' };
+      return { ok: false, status: 429, error: 'Comment limit reached on this post.' };
     }
     const text = cleanText(params.text, MAX_COMMENT_CHARS);
-    if (!text) return { ok: false, status: 400, error: 'Comment cannot be empty.' };
+    if (!text) return { ok: false, status: 400, error: 'Reply cannot be empty.' };
+    const candidateReplyId =
+      typeof params.replyToId === 'string' && post.comments.some((c) => c.id === params.replyToId)
+        ? params.replyToId
+        : undefined;
 
     post.comments.push({
       id: newId('cmt'),
       authorId: params.authorId,
       authorName: cleanText(params.authorName, 28) || 'Voyager',
       text,
+      ...(candidateReplyId ? { replyToId: candidateReplyId } : {}),
       isHelpful: false,
       createdAt: new Date(this.clock()).toISOString(),
     });
@@ -609,6 +719,7 @@ export class UniverseSocialStore {
     authorId: string;
     authorName: string;
     text: unknown;
+    imageUrl?: unknown;
     accent?: unknown;
   }): SocialResult<FlareRecord> {
     this.pruneExpired();
@@ -616,10 +727,11 @@ export class UniverseSocialStore {
     const day = getDayKey(nowMs);
     const rate = this.state.dailyFlareCounts[params.authorId];
     if (rate && rate.day === day && rate.count >= MAX_FLARES_PER_DAY) {
-      return { ok: false, status: 429, error: `Daily limit reached (${MAX_FLARES_PER_DAY} Flares/day).` };
+      return { ok: false, status: 429, error: `Daily limit reached (${MAX_FLARES_PER_DAY} Stories/day).` };
     }
     const text = cleanText(params.text, MAX_FLARE_CHARS);
-    if (!text) return { ok: false, status: 400, error: 'Write a short Flare message.' };
+    const safeImageUrl = validateLocalMediaUrl(params.imageUrl);
+    if (!text && !safeImageUrl) return { ok: false, status: 400, error: 'Add a caption or photo for your Story.' };
     const accent =
       params.accent === 'brass' || params.accent === 'indigo' || params.accent === 'coral'
         ? params.accent
@@ -631,6 +743,7 @@ export class UniverseSocialStore {
       authorId: params.authorId,
       authorName: cleanText(params.authorName, 28) || 'Voyager',
       text,
+      ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
       accent,
       seenBy: [params.authorId],
       createdAt: new Date(nowMs).toISOString(),
@@ -672,8 +785,11 @@ export class UniverseSocialStore {
     if (flare.authorId !== params.actorId && !params.actorIsKeeper) {
       return { ok: false, status: 403, error: 'Only the author or Keeper can delete this Flare.' };
     }
-    this.state.flares.splice(idx, 1);
+    const removed = this.state.flares.splice(idx, 1)[0];
     this.saveToDisk();
+    if (removed?.imageUrl && this.onDeleteMedia) {
+      this.onDeleteMedia(removed.imageUrl);
+    }
     return { ok: true, status: 200, data: { deleted: true } };
   }
 

@@ -14,6 +14,7 @@ export interface TransmissionComment {
   authorName: string;
   text: string;
   isHelpful: boolean;
+  replyToId?: string;
   createdAt: string;
 }
 
@@ -25,11 +26,13 @@ export interface TransmissionItem {
   authorRole: 'keeper' | 'voyager';
   kind: TransmissionKind;
   text: string;
+  imageUrl?: string;
+  permanent?: boolean;
   pollOptions?: PollOption[];
   reactions: Record<ReactionKind, string[]>;
   comments: TransmissionComment[];
   createdAt: string;
-  expiresAt: string;
+  expiresAt: string | null;
 }
 
 export interface FlareItem {
@@ -38,6 +41,7 @@ export interface FlareItem {
   authorId: string;
   authorName: string;
   text: string;
+  imageUrl?: string;
   accent: 'emerald' | 'brass' | 'indigo' | 'coral';
   seenBy: string[];
   createdAt: string;
@@ -60,6 +64,8 @@ export interface UniverseFeedPayload {
   ttlHours: number;
   remainingPostsToday: number;
   remainingFlaresToday: number;
+  keeperCount?: number;
+  keeperLimit?: number;
 }
 
 async function parseJson<T>(res: Response): Promise<T> {
@@ -80,17 +86,24 @@ export function formatExpiryRemaining(expiresAtIso: string): string {
 export async function fetchUniverseFeed(
   universeId: string,
   filter = 'all',
+  signal?: AbortSignal,
 ): Promise<UniverseFeedPayload> {
   const res = await fetch(
     `/api/universes/${encodeURIComponent(universeId)}/feed?filter=${encodeURIComponent(filter)}`,
-    { credentials: 'include' },
+    { credentials: 'include', signal },
   );
   return parseJson<UniverseFeedPayload>(res);
 }
 
 export async function postTransmission(
   universeId: string,
-  input: { kind: TransmissionKind; text: string; pollOptions?: string[] },
+  input: {
+    kind: TransmissionKind;
+    text: string;
+    imageUrl?: string;
+    permanent?: boolean;
+    pollOptions?: string[];
+  },
 ): Promise<TransmissionItem> {
   const res = await fetch(
     `/api/universes/${encodeURIComponent(universeId)}/transmissions`,
@@ -111,6 +124,23 @@ export async function deleteTransmission(universeId: string, postId: string): Pr
     { method: 'DELETE', credentials: 'include' },
   );
   await parseJson<{ deleted: boolean }>(res);
+}
+
+export async function toggleTransmissionKeeper(
+  universeId: string,
+  postId: string,
+  keep?: boolean,
+): Promise<{ transmission: TransmissionItem; keeperCount: number; keeperLimit: number }> {
+  const res = await fetch(
+    `/api/universes/${encodeURIComponent(universeId)}/transmissions/${encodeURIComponent(postId)}/keep`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify(typeof keep === 'boolean' ? { keep } : {}),
+    },
+  );
+  return parseJson<{ transmission: TransmissionItem; keeperCount: number; keeperLimit: number }>(res);
 }
 
 export async function toggleTransmissionReaction(
@@ -153,6 +183,7 @@ export async function addTransmissionComment(
   universeId: string,
   postId: string,
   text: string,
+  replyToId?: string,
 ): Promise<TransmissionItem> {
   const res = await fetch(
     `/api/universes/${encodeURIComponent(universeId)}/transmissions/${encodeURIComponent(postId)}/comments`,
@@ -160,7 +191,7 @@ export async function addTransmissionComment(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
-      body: JSON.stringify({ text }),
+      body: JSON.stringify(replyToId ? { text, replyToId } : { text }),
     },
   );
   const data = await parseJson<{ transmission: TransmissionItem }>(res);
@@ -180,9 +211,22 @@ export async function markReplyHelpful(
   return data.transmission;
 }
 
+export async function deleteTransmissionComment(
+  universeId: string,
+  postId: string,
+  commentId: string,
+): Promise<TransmissionItem> {
+  const res = await fetch(
+    `/api/universes/${encodeURIComponent(universeId)}/transmissions/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}`,
+    { method: 'DELETE', credentials: 'include' },
+  );
+  const data = await parseJson<{ transmission: TransmissionItem }>(res);
+  return data.transmission;
+}
+
 export async function postFlare(
   universeId: string,
-  input: { text: string; accent: FlareItem['accent'] },
+  input: { text: string; imageUrl?: string; accent: FlareItem['accent'] },
 ): Promise<FlareItem> {
   const res = await fetch(
     `/api/universes/${encodeURIComponent(universeId)}/flares`,

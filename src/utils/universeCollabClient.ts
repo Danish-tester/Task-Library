@@ -1,26 +1,5 @@
 export type ShelfItemKind = 'note' | 'routine' | 'link';
 
-export interface OrbitPresenceRecord {
-  universeId: string;
-  userId: string;
-  displayName: string;
-  taskLabel: string;
-  minutesRemaining: number;
-  lastPingMs: number;
-}
-
-export interface OrbitSessionRecord {
-  sessionId: string;
-  universeId: string;
-  title: string;
-  startAtIso: string;
-  durationMinutes: number;
-  createdById: string;
-  createdByName: string;
-  rsvpUserIds: string[];
-  createdAt: string;
-}
-
 export interface QuestContribution {
   userId: string;
   displayName: string;
@@ -66,8 +45,6 @@ export interface UniverseBoardRow {
 }
 
 export interface UniverseCollabSnapshot {
-  activeOrbit: OrbitPresenceRecord[];
-  sessions: OrbitSessionRecord[];
   quest: QuestSnapshot;
   shelf: UniverseShelfItem[];
   board: UniverseBoardRow[];
@@ -125,76 +102,13 @@ export async function fetchUniverseCollab(universeId: string): Promise<UniverseC
     cache: 'no-store',
     credentials: 'same-origin',
   });
-  if (!res.ok) throw new Error(await parseError(res, 'Could not load Universe collaboration tools.'));
+  if (!res.ok) throw new Error(await parseError(res, 'Could not load Galaxy squad tools.'));
   const data = (await res.json()) as { ok: true } & UniverseCollabSnapshot;
   return {
-    activeOrbit: Array.isArray(data.activeOrbit) ? data.activeOrbit : [],
-    sessions: Array.isArray(data.sessions) ? data.sessions : [],
     quest: data.quest,
     shelf: Array.isArray(data.shelf) ? data.shelf : [],
     board: Array.isArray(data.board) ? data.board : [],
   };
-}
-
-export async function pingStudyOrbit(
-  universeId: string,
-  payload: { taskLabel: string; minutesRemaining: number },
-): Promise<OrbitPresenceRecord[]> {
-  const res = await fetch(`/api/universes/${encodeURIComponent(universeId)}/orbit/ping`, {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) throw new Error(await parseError(res, 'Could not join Study Orbit.'));
-  const data = (await res.json()) as { activeOrbit?: OrbitPresenceRecord[] };
-  return Array.isArray(data.activeOrbit) ? data.activeOrbit : [];
-}
-
-export async function leaveStudyOrbit(universeId: string): Promise<OrbitPresenceRecord[]> {
-  const res = await fetch(`/api/universes/${encodeURIComponent(universeId)}/orbit/leave`, {
-    method: 'POST',
-    credentials: 'same-origin',
-  });
-  if (!res.ok) throw new Error(await parseError(res, 'Could not leave Study Orbit.'));
-  const data = (await res.json()) as { activeOrbit?: OrbitPresenceRecord[] };
-  return Array.isArray(data.activeOrbit) ? data.activeOrbit : [];
-}
-
-export async function createOrbitSession(
-  universeId: string,
-  payload: { title: string; startAtIso: string; durationMinutes: number },
-): Promise<OrbitSessionRecord> {
-  const res = await fetch(`/api/universes/${encodeURIComponent(universeId)}/sessions`, {
-    method: 'POST',
-    credentials: 'same-origin',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) throw new Error(await parseError(res, 'Could not schedule Orbit Session.'));
-  const data = (await res.json()) as { session: OrbitSessionRecord };
-  return data.session;
-}
-
-export async function toggleOrbitSessionRsvp(
-  universeId: string,
-  sessionId: string,
-): Promise<OrbitSessionRecord> {
-  const res = await fetch(
-    `/api/universes/${encodeURIComponent(universeId)}/sessions/${encodeURIComponent(sessionId)}/rsvp`,
-    { method: 'POST', credentials: 'same-origin' },
-  );
-  if (!res.ok) throw new Error(await parseError(res, 'Could not update RSVP.'));
-  const data = (await res.json()) as { session: OrbitSessionRecord };
-  return data.session;
-}
-
-export async function deleteOrbitSession(universeId: string, sessionId: string): Promise<void> {
-  const res = await fetch(
-    `/api/universes/${encodeURIComponent(universeId)}/sessions/${encodeURIComponent(sessionId)}`,
-    { method: 'DELETE', credentials: 'same-origin' },
-  );
-  if (!res.ok) throw new Error(await parseError(res, 'Could not cancel Orbit Session.'));
 }
 
 export async function logUniverseQuestMinutes(

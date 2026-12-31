@@ -1,12 +1,11 @@
 import { type FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Check,
   ChevronLeft,
   ChevronRight,
+  Compass,
   Edit3,
   Flame,
   Pause,
-  Pin,
   Play,
   Plus,
   Trash2,
@@ -35,6 +34,11 @@ import {
   isGoalCompletedOnDate,
   isGoalScheduledOnDate,
 } from '../utils/timetable';
+import {
+  playCosmicNodeIgniteSfx,
+  playCosmicWarpSfx,
+  playUncheckSfx,
+} from '../services/soundEffects';
 import { OverlaySheet } from './OverlaySheet';
 
 const VIEW_TABS: Array<{ id: TimetableViewMode; label: string }> = [
@@ -69,6 +73,19 @@ const PHASE_OPTIONS: Array<{ value: TaskPhase; label: string }> = [
   { value: 'days_61_90', label: 'Days 61–90' },
 ];
 
+function StarGlyph({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      fill="currentColor"
+      aria-hidden="true"
+      className={className}
+    >
+      <path d="M8 1.2L9.65 6.35L14.8 8L9.65 9.65L8 14.8L6.35 9.65L1.2 8L6.35 6.35L8 1.2Z" />
+    </svg>
+  );
+}
+
 interface TimetableSheetProps {
   pinnedGoals: PinnedGoal[];
   activeDateIso: string;
@@ -76,6 +93,7 @@ interface TimetableSheetProps {
   sprintStartIso: string;
   weeklyReviewNotes: Record<string, string>;
   externalEditGoalId?: string | null;
+  soundEnabled?: boolean;
   onExternalEditClosed?: () => void;
   onChangeViewMode: (mode: TimetableViewMode) => void;
   onToggleGoalDate: (goalId: string, isoDate: string) => void;
@@ -109,6 +127,7 @@ export function TimetableSheet({
   sprintStartIso,
   weeklyReviewNotes,
   externalEditGoalId,
+  soundEnabled = true,
   onExternalEditClosed,
   onChangeViewMode,
   onToggleGoalDate,
@@ -134,11 +153,12 @@ export function TimetableSheet({
   const [editPhase, setEditPhase] = useState<TaskPhase>('days_1_30');
   const [editError, setEditError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [recentlyIgnited, setRecentlyIgnited] = useState<Record<string, number>>({});
   const weekScrollRef = useRef<HTMLDivElement | null>(null);
   const monthScrollRef = useRef<HTMLDivElement | null>(null);
   const sprintScrollRef = useRef<HTMLDivElement | null>(null);
 
-  // Gently center Today's column into the visible horizontal window on mobile without moving page scroll
+  // Gently center Today's coordinate column into view on narrow viewports
   useEffect(() => {
     const raf = window.requestAnimationFrame(() => {
       const container =
@@ -174,6 +194,23 @@ export function TimetableSheet({
     if (isFutureDateIso(targetIso, activeDateIso)) {
       onBlockedFutureDate?.({ goalTitle: goal.title, dateIso: targetIso });
       return;
+    }
+    const wasChecked = isGoalCompletedOnDate(goal, targetIso);
+    if (!wasChecked) {
+      playCosmicNodeIgniteSfx(soundEnabled);
+      const key = `${goal.id}:${targetIso}`;
+      const stamp = Date.now();
+      setRecentlyIgnited((prev) => ({ ...prev, [key]: stamp }));
+      window.setTimeout(() => {
+        setRecentlyIgnited((prev) => {
+          if (prev[key] !== stamp) return prev;
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
+      }, 650);
+    } else {
+      playUncheckSfx(soundEnabled);
     }
     onToggleGoalDate(goal.id, targetIso);
   };
@@ -267,7 +304,7 @@ export function TimetableSheet({
   };
 
   const handleStepMonth = (delta: number) => {
-    onTapSfx?.();
+    playCosmicWarpSfx(soundEnabled);
     setMonthYear((prev) => {
       const nextDate = new Date(prev.year, prev.monthIndex + delta, 1, 12, 0, 0, 0);
       return { year: nextDate.getFullYear(), monthIndex: nextDate.getMonth() };
@@ -275,7 +312,7 @@ export function TimetableSheet({
   };
 
   const handleJumpToday = () => {
-    onTapSfx?.();
+    playCosmicWarpSfx(soundEnabled);
     const d = parseDateIsoLocal(activeDateIso);
     setMonthYear({ year: d.getFullYear(), monthIndex: d.getMonth() });
   };
@@ -296,54 +333,63 @@ export function TimetableSheet({
 
   return (
     <div data-testid="timetable-sheet" className="flex flex-col gap-4">
-      {/* 1. Sleek Consistency Bar (3 clean hairline metrics + slim progress rule) */}
+      {/* 1. Ephemeris Telemetry Ribbon */}
       <section
         aria-label="Timetable consistency summary"
         data-testid="timetable-metrics-strip"
-        className="rounded-2xl bg-[#FFFDF8]/92 dark:bg-[#1E1813]/92 border border-[#8E6747]/20 dark:border-[#D9B568]/18 px-4 sm:px-5 py-3.5 flex flex-col gap-2.5"
+        className="star-map-board rounded-2xl px-4 sm:px-6 py-4 flex flex-col gap-3"
       >
-        <div className="grid grid-cols-3 divide-x divide-[#8E6747]/15 dark:divide-[#D9B568]/16">
-          <div className="pr-3 sm:pr-5">
-            <p className="text-[11px] font-medium text-[#6C5E4E] dark:text-[#B0A28E] truncate">
-              Consistency
+        <div className="grid grid-cols-3 divide-x divide-[#14161A]/10 dark:divide-[#F4F1EA]/10">
+          <div className="pr-3 sm:pr-6">
+            <p className="font-mono text-[10.5px] uppercase tracking-[0.16em] text-[#6A6760] dark:text-[#9E988D] truncate">
+              Alignment
               <span className="hidden sm:inline"> · {metrics.horizonLabel}</span>
             </p>
             <p
               data-testid="timetable-metric-adherence"
-              className="font-mono text-[20px] sm:text-[22px] font-semibold tabular-nums text-[#1C261F] dark:text-[#F4ECE0] leading-tight mt-0.5"
+              className="font-mono text-[22px] sm:text-[26px] font-medium tabular-nums text-[#14161A] dark:text-[#F4F1EA] leading-tight mt-1"
             >
-              {metrics.adherencePercent}%
-              <span className="text-[11.5px] font-medium text-[#6C5E4E] dark:text-[#B0A28E] ml-1.5 hidden sm:inline">
-                ({metrics.completedCount}/{metrics.scheduledCount})
+              {metrics.adherencePercent}
+              <span className="text-[13px] text-[#8C6F34] dark:text-[#D6B97A] ml-0.5">%</span>
+              <span className="text-[11.5px] font-normal text-[#6A6760] dark:text-[#8E8980] ml-2 hidden sm:inline">
+                {metrics.completedCount}/{metrics.scheduledCount}
               </span>
             </p>
           </div>
-          <div className="px-3 sm:px-5">
-            <p className="text-[11px] font-medium text-[#6C5E4E] dark:text-[#B0A28E] truncate">Active Streak</p>
+
+          <div className="px-3 sm:px-6">
+            <p className="font-mono text-[10.5px] uppercase tracking-[0.16em] text-[#6A6760] dark:text-[#9E988D] truncate">
+              Active Streak
+            </p>
             <p
               data-testid="timetable-metric-streak"
-              className="font-mono text-[20px] sm:text-[22px] font-semibold tabular-nums text-[#A63A2B] dark:text-[#E5B869] leading-tight mt-0.5 inline-flex items-baseline"
+              className="font-mono text-[22px] sm:text-[26px] font-medium tabular-nums text-[#8C6F34] dark:text-[#E7CA89] leading-tight mt-1 inline-flex items-baseline gap-1"
             >
-              <Flame className="w-4 h-4 shrink-0 mr-1 self-center" aria-hidden="true" />
+              <Flame className="w-4 h-4 shrink-0 self-center" aria-hidden="true" />
               <span>{metrics.activeStreak}</span>
-              <span className="text-[12px] font-medium text-[#6C5E4E] dark:text-[#B0A28E] ml-[1px]">d</span>
+              <span className="text-[12px] text-[#6A6760] dark:text-[#9E988D]">d</span>
             </p>
           </div>
-          <div className="pl-3 sm:pl-5">
-            <p className="text-[11px] font-medium text-[#6C5E4E] dark:text-[#B0A28E] truncate">Today Done</p>
+
+          <div className="pl-3 sm:pl-6">
+            <p className="font-mono text-[10.5px] uppercase tracking-[0.16em] text-[#6A6760] dark:text-[#9E988D] truncate">
+              Today Lit
+            </p>
             <p
               data-testid="timetable-metric-today"
-              className="font-mono text-[20px] sm:text-[22px] font-semibold tabular-nums text-[#1D4A2E] dark:text-[#4FA975] leading-tight mt-0.5"
+              className="font-mono text-[22px] sm:text-[26px] font-medium tabular-nums text-[#14161A] dark:text-[#F4F1EA] leading-tight mt-1"
             >
               {metrics.pinnedTodayDone}/{metrics.pinnedTodayTotal}
-              <span className="text-[11.5px] font-medium text-[#6C5E4E] dark:text-[#B0A28E] ml-1.5 hidden sm:inline">
-                · {formatDurationCompact(metrics.scheduledMinutesToday)}
+              <span className="text-[11.5px] font-normal text-[#6A6760] dark:text-[#8E8980] ml-2 hidden sm:inline">
+                {formatDurationCompact(metrics.scheduledMinutesToday)}
               </span>
             </p>
           </div>
         </div>
+
+        {/* Hairline Champagne Luminosity Track */}
         <div
-          className="w-full h-1.5 rounded-full bg-[#ECE3D3] dark:bg-[#2A221B] overflow-hidden"
+          className="w-full h-[3px] rounded-full bg-[#14161A]/10 dark:bg-[#F4F1EA]/10 overflow-hidden"
           role="progressbar"
           aria-valuenow={metrics.adherencePercent}
           aria-valuemin={0}
@@ -351,41 +397,42 @@ export function TimetableSheet({
           aria-label="Timetable consistency progress"
         >
           <div
-            className="h-full rounded-full transition-[width,background-color] duration-300"
+            className="h-full rounded-full transition-[width] duration-500 ease-out"
             style={{
               width: `${metrics.adherencePercent}%`,
-              backgroundColor:
-                metrics.adherencePercent >= 75
-                  ? '#4FA975'
-                  : metrics.adherencePercent >= 40
-                    ? '#D9B568'
-                    : '#8E6747',
+              background:
+                'linear-gradient(90deg, #9C7A39 0%, #D6B97A 55%, #F6E6BD 100%)',
+              boxShadow: '0 0 12px rgba(214, 185, 122, 0.55)',
             }}
           />
         </div>
       </section>
 
-      {/* 2. Unified Ledger Card (Single Header: Active/Paused | Week/Month/90-Day | Pin Goal) */}
+      {/* 2. Star Mapping Board */}
       <section
         aria-label="Primary pinned timetable"
-        className="rounded-2xl bg-[#FFFDF8]/94 dark:bg-[#1B1612]/94 border border-[#8E6747]/26 dark:border-[#D9B568]/22 overflow-clip shadow-[0_10px_28px_-18px_rgba(28,38,31,0.22)] dark:shadow-[0_18px_42px_-20px_rgba(0,0,0,0.78)]"
+        className="star-map-board rounded-2xl overflow-clip"
       >
-        {/* Unified Ledger Header — replaces 4 scattered floating boxes */}
-        <header className="px-4 sm:px-5 py-3 bg-gradient-to-b from-[#F5E9CA]/72 to-[#ECE0C4]/58 dark:from-[#2B2017] dark:to-[#211811] border-b border-[#8E6747]/20 dark:border-[#D9B568]/18 flex flex-wrap items-center justify-between gap-3">
-          {/* Left: Title + Active/Paused Toggle */}
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="flex items-center gap-2 min-w-0">
-              <Pin className="w-4 h-4 text-[#1D4A2E] dark:text-[#D9B568] shrink-0" aria-hidden="true" />
-              <h1 className="font-display text-[21px] leading-none font-semibold text-[#1C261F] dark:text-[#F4ECE0] whitespace-nowrap">
-                Primary Timetable
-              </h1>
+        {/* Minimalist Observatory Header */}
+        <header className="px-4 sm:px-6 py-4 border-b border-[#14161A]/10 dark:border-[#D6B97A]/16 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Compass
+                className="w-4 h-4 text-[#8C6F34] dark:text-[#D6B97A] shrink-0"
+                aria-hidden="true"
+              />
+              <div className="min-w-0">
+                <h1 className="font-display text-[21px] sm:text-[23px] leading-none font-medium tracking-tight text-[#14161A] dark:text-[#F4F1EA] whitespace-nowrap">
+                  Star Mapping Board
+                </h1>
+              </div>
             </div>
 
             {pausedGoals.length > 0 && (
               <div
                 role="tablist"
                 aria-label="Filter goals"
-                className="inline-flex p-0.5 rounded-lg bg-[#FFFDF8]/80 dark:bg-[#14110E] border border-[#8E6747]/22 dark:border-[#D9B568]/18 shrink-0"
+                className="inline-flex p-0.5 rounded-lg bg-[#14161A]/5 dark:bg-[#F4F1EA]/6 border border-[#14161A]/10 dark:border-[#F4F1EA]/12 shrink-0"
               >
                 <button
                   type="button"
@@ -394,8 +441,8 @@ export function TimetableSheet({
                   onClick={() => setListFilter('active')}
                   className={`min-h-[28px] px-2.5 rounded-md text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
                     listFilter === 'active'
-                      ? 'bg-[#1D4A2E] text-[#FAF6EE] dark:bg-[#D9B568] dark:text-[#17110A]'
-                      : 'text-[#5C5044] dark:text-[#B0A28E] hover:text-[#1C261F] dark:hover:text-[#F4ECE0]'
+                      ? 'bg-[#14161A] text-[#F4F1EA] dark:bg-[#F4F1EA] dark:text-[#090B0E]'
+                      : 'text-[#5A5F68] dark:text-[#9E988D] hover:text-[#14161A] dark:hover:text-[#F4F1EA]'
                   }`}
                 >
                   Active ({activeGoals.length})
@@ -408,8 +455,8 @@ export function TimetableSheet({
                   onClick={() => setListFilter('paused')}
                   className={`min-h-[28px] px-2.5 rounded-md text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
                     listFilter === 'paused'
-                      ? 'bg-[#1D4A2E] text-[#FAF6EE] dark:bg-[#D9B568] dark:text-[#17110A]'
-                      : 'text-[#5C5044] dark:text-[#B0A28E] hover:text-[#1C261F] dark:hover:text-[#F4ECE0]'
+                      ? 'bg-[#14161A] text-[#F4F1EA] dark:bg-[#F4F1EA] dark:text-[#090B0E]'
+                      : 'text-[#5A5F68] dark:text-[#9E988D] hover:text-[#14161A] dark:hover:text-[#F4F1EA]'
                   }`}
                 >
                   Paused ({pausedGoals.length})
@@ -418,13 +465,12 @@ export function TimetableSheet({
             )}
           </div>
 
-          {/* Center & Right: Horizon Switcher + Month Nav + Single Pin Goal Action */}
           <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto justify-between lg:justify-end">
             {listFilter === 'active' && (
               <div
                 role="tablist"
                 aria-label="Timetable horizon switcher"
-                className="inline-grid grid-cols-3 p-0.5 rounded-xl bg-[#FFFDF8]/85 dark:bg-[#14110E] border border-[#8E6747]/22 dark:border-[#D9B568]/18 flex-1 min-w-[186px] sm:flex-none sm:min-w-[204px]"
+                className="inline-grid grid-cols-3 p-0.5 rounded-xl bg-[#14161A]/5 dark:bg-[#F4F1EA]/6 border border-[#14161A]/10 dark:border-[#D6B97A]/20 flex-1 min-w-[186px] sm:flex-none sm:min-w-[216px]"
               >
                 {VIEW_TABS.map((tab) => {
                   const active = viewMode === tab.id;
@@ -436,13 +482,13 @@ export function TimetableSheet({
                       data-testid={`timetable-view-${tab.id}`}
                       aria-selected={active}
                       onClick={() => {
-                        onTapSfx?.();
+                        playCosmicWarpSfx(soundEnabled);
                         onChangeViewMode(tab.id);
                       }}
-                      className={`min-h-[34px] px-2.5 rounded-lg text-[12px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                      className={`min-h-[34px] px-3 rounded-lg text-[12px] font-semibold whitespace-nowrap cursor-pointer transition-all duration-200 ${
                         active
-                          ? 'bg-[#1D4A2E] text-[#FAF6EE] dark:bg-[#D9B568] dark:text-[#17110A]'
-                          : 'text-[#5C5044] dark:text-[#B0A28E] hover:text-[#1C261F] dark:hover:text-[#F4ECE0]'
+                          ? 'bg-[#14161A] text-[#F4F1EA] dark:bg-[#D6B97A] dark:text-[#090B0E] shadow-xs'
+                          : 'text-[#5A5F68] dark:text-[#A8A297] hover:text-[#14161A] dark:hover:text-[#F4F1EA]'
                       }`}
                     >
                       {tab.label}
@@ -455,18 +501,18 @@ export function TimetableSheet({
             <div className="flex items-center gap-2 shrink-0 ml-auto lg:ml-0">
               {listFilter === 'active' && viewMode === 'monthly' && (
                 <>
-                  <div className="inline-flex items-center rounded-xl bg-[#FFFDF8]/88 dark:bg-[#14110E] border border-[#8E6747]/22 dark:border-[#D9B568]/18 p-0.5">
+                  <div className="inline-flex items-center rounded-xl bg-[#14161A]/5 dark:bg-[#F4F1EA]/6 border border-[#14161A]/10 dark:border-[#F4F1EA]/12 p-0.5">
                     <button
                       type="button"
                       aria-label="Previous month"
                       onClick={() => handleStepMonth(-1)}
-                      className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-[#3E3328] dark:text-[#DDD2C1] hover:bg-[#EFE6D6] dark:hover:bg-[#282019] cursor-pointer"
+                      className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-[#2D3138] dark:text-[#DDD7CB] hover:bg-[#14161A]/8 dark:hover:bg-[#F4F1EA]/10 cursor-pointer transition-colors"
                     >
                       <ChevronLeft className="w-4 h-4" aria-hidden="true" />
                     </button>
                     <span
                       data-testid="timetable-month-label"
-                      className="font-mono text-[11.5px] font-semibold text-[#1C261F] dark:text-[#F4ECE0] px-1.5 tabular-nums whitespace-nowrap"
+                      className="font-mono text-[11.5px] font-medium text-[#14161A] dark:text-[#F4F1EA] px-2 tabular-nums whitespace-nowrap"
                     >
                       {formatMonthYearLabel(monthYear.year, monthYear.monthIndex)}
                     </span>
@@ -474,7 +520,7 @@ export function TimetableSheet({
                       type="button"
                       aria-label="Next month"
                       onClick={() => handleStepMonth(1)}
-                      className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-[#3E3328] dark:text-[#DDD2C1] hover:bg-[#EFE6D6] dark:hover:bg-[#282019] cursor-pointer"
+                      className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-[#2D3138] dark:text-[#DDD7CB] hover:bg-[#14161A]/8 dark:hover:bg-[#F4F1EA]/10 cursor-pointer transition-colors"
                     >
                       <ChevronRight className="w-4 h-4" aria-hidden="true" />
                     </button>
@@ -482,7 +528,7 @@ export function TimetableSheet({
                   <button
                     type="button"
                     onClick={handleJumpToday}
-                    className="library-blue-btn min-h-[36px] px-2.5 rounded-xl text-[11.5px] font-semibold whitespace-nowrap cursor-pointer"
+                    className="min-h-[36px] px-3 rounded-xl border border-[#14161A]/14 dark:border-[#D6B97A]/28 text-[#14161A] dark:text-[#E7CA89] hover:bg-[#D6B97A]/12 text-[11.5px] font-semibold whitespace-nowrap cursor-pointer transition-colors"
                   >
                     Today
                   </button>
@@ -496,7 +542,7 @@ export function TimetableSheet({
                   onTapSfx?.();
                   onOpenPinGoal();
                 }}
-                className="library-dark-btn min-h-[38px] px-3.5 rounded-xl text-[12.5px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0"
+                className="cosmic-glow-btn min-h-[38px] px-4 rounded-xl bg-[#14161A] text-[#F4F1EA] dark:bg-[#F4F1EA] dark:text-[#090B0E] hover:bg-[#2A2F38] dark:hover:bg-[#E7CA89] text-[12.5px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0"
               >
                 <Plus className="w-4 h-4" aria-hidden="true" />
                 <span>Pin Goal</span>
@@ -505,28 +551,28 @@ export function TimetableSheet({
           </div>
         </header>
 
-        {/* Paused Goals List View (Inside Ledger, Zero Detached Floating Strip) */}
+        {/* Paused Goals View */}
         {listFilter === 'paused' ? (
-          <div className="divide-y divide-[#8E6747]/12 dark:divide-[#D9B568]/12">
+          <div className="cosmic-horizon-warp divide-y divide-[#14161A]/10 dark:divide-[#F4F1EA]/10">
             {pausedGoals.length === 0 ? (
-              <p className="py-10 px-6 text-center text-[13px] text-[#6C5E4E] dark:text-[#B0A28E]">
-                No paused goals right now.
+              <p className="py-12 px-6 text-center text-[13px] text-[#6A6760] dark:text-[#9E988D]">
+                No paused coordinates right now.
               </p>
             ) : (
               pausedGoals.map((goal) => (
                 <div
                   key={goal.id}
-                  className="px-4 sm:px-5 py-3.5 flex items-center justify-between gap-3"
+                  className="px-4 sm:px-6 py-3.5 flex items-center justify-between gap-3"
                 >
                   <button
                     type="button"
                     onClick={() => openEditor(goal)}
                     className="min-w-0 flex-1 text-left cursor-pointer"
                   >
-                    <p className="text-[14px] font-semibold text-[#1C261F] dark:text-[#F4ECE0] truncate">
+                    <p className="text-[14px] font-medium text-[#14161A] dark:text-[#F4F1EA] truncate">
                       {goal.title}
                     </p>
-                    <p className="font-mono text-[11px] text-[#6C5E4E] dark:text-[#B0A28E] tabular-nums mt-0.5">
+                    <p className="font-mono text-[11px] text-[#6A6760] dark:text-[#9E988D] tabular-nums mt-0.5">
                       {formatTime12h(goal.time)} · {formatDurationCompact(goal.durationMinutes)} · {getRecurrenceLabel(goal.recurrence)}
                     </p>
                   </button>
@@ -536,7 +582,7 @@ export function TimetableSheet({
                       onUpdateGoal(goal.id, { pinned: true });
                       if (pausedGoals.length === 1) setListFilter('active');
                     }}
-                    className="library-blue-btn min-h-[36px] px-3 rounded-xl text-[12px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                    className="min-h-[36px] px-3.5 rounded-xl border border-[#14161A]/14 dark:border-[#D6B97A]/32 text-[#14161A] dark:text-[#E7CA89] hover:bg-[#D6B97A]/12 text-[12px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                   >
                     <Play className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Resume</span>
@@ -546,22 +592,22 @@ export function TimetableSheet({
             )}
           </div>
         ) : activeGoals.length === 0 ? (
-          <div className="py-12 px-6 text-center flex flex-col items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-[#EFE6D6] dark:bg-[#282019] border border-[#BFAD85]/45 dark:border-[#D9B568]/22 flex items-center justify-center">
-              <Pin className="w-5 h-5 text-[#1D4A2E] dark:text-[#D9B568]" aria-hidden="true" />
+          <div className="cosmic-horizon-warp py-16 px-6 text-center flex flex-col items-center gap-3.5">
+            <div className="w-12 h-12 rounded-full border border-[#D6B97A]/40 bg-[#D6B97A]/10 flex items-center justify-center">
+              <StarGlyph className="w-5 h-5 text-[#8C6F34] dark:text-[#E7CA89]" />
             </div>
             <div>
-              <p className="font-display text-[22px] font-semibold text-[#1C261F] dark:text-[#F4ECE0]">
-                Pin your first daily goal
+              <p className="font-display text-[24px] font-medium text-[#14161A] dark:text-[#F4F1EA]">
+                Chart your first star
               </p>
-              <p className="text-[13px] text-[#6C5E4E] dark:text-[#B0A28E] mt-1 max-w-[360px]">
-                Primary goals auto-appear every morning on your Pinned Routine shelf and track your consistency cubes.
+              <p className="text-[13.5px] text-[#5A5F68] dark:text-[#A49E93] mt-1 max-w-[380px]">
+                Pinned goals form your daily constellation. Complete nodes each day to light your track and unlock orbiting planets.
               </p>
             </div>
             <button
               type="button"
               onClick={onOpenPinGoal}
-              className="library-dark-btn min-h-[42px] px-5 rounded-xl text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              className="cosmic-glow-btn min-h-[42px] px-5 rounded-xl bg-[#14161A] text-[#F4F1EA] dark:bg-[#F4F1EA] dark:text-[#090B0E] text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Plus className="w-4 h-4" aria-hidden="true" />
               <span>Pin First Goal</span>
@@ -569,10 +615,10 @@ export function TimetableSheet({
           </div>
         ) : (
           <>
-            {/* WEEK VIEW: border-separate ensures rock-solid sticky Goal names across mobile Chrome & Safari */}
+            {/* WEEK CONSTELLATION VIEW */}
             {viewMode === 'weekly' && (
-              <div>
-                <p className="sm:hidden px-3.5 py-1.5 text-[10.5px] font-medium text-[#6C5E4E] dark:text-[#B0A28E] bg-[#FAF4E8]/70 dark:bg-[#16120E] border-b border-[#8E6747]/12 dark:border-[#D9B568]/12 flex items-center justify-between">
+              <div key="horizon-weekly" className="cosmic-horizon-warp">
+                <p className="sm:hidden px-4 py-1.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[#6A6760] dark:text-[#9E988D] border-b border-[#14161A]/8 dark:border-[#F4F1EA]/8 flex items-center justify-between">
                   <span>Tap goal to edit</span>
                   <span>Swipe days →</span>
                 </p>
@@ -583,35 +629,35 @@ export function TimetableSheet({
                 >
                   <table className="w-full border-separate border-spacing-0 text-left min-w-[610px] sm:min-w-[680px]">
                     <thead>
-                      <tr className="text-[10.5px] font-semibold uppercase tracking-wider text-[#6C5E4E] dark:text-[#B0A28E]">
-                        <th className="hidden sm:table-cell sm:sticky sm:left-0 z-30 bg-[#FAF4E8] dark:bg-[#17130F] border-b border-[#8E6747]/16 dark:border-[#D9B568]/16 py-2.5 pl-5 pr-2 w-[92px]">
-                          Time
+                      <tr className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#6A6760] dark:text-[#9E988D]">
+                        <th className="hidden sm:table-cell sm:sticky sm:left-0 z-30 star-map-sticky border-b border-[#14161A]/10 dark:border-[#F4F1EA]/10 py-3 pl-6 pr-2 w-[96px]">
+                          Epoch
                         </th>
-                        <th className="sticky left-0 sm:left-[92px] z-30 bg-[#FAF4E8] dark:bg-[#17130F] border-b border-r border-[#8E6747]/18 dark:border-[#D9B568]/18 shadow-[4px_0_10px_-6px_rgba(28,38,31,0.22)] dark:shadow-[4px_0_12px_-6px_rgba(0,0,0,0.72)] py-2.5 pl-3.5 pr-2 sm:px-2.5 w-[148px] min-w-[148px] max-w-[152px] sm:w-auto sm:min-w-[230px] sm:max-w-none">
-                          Goal
+                        <th className="sticky left-0 sm:left-[96px] z-30 star-map-sticky border-b border-r border-[#14161A]/10 dark:border-[#F4F1EA]/10 py-3 pl-4 pr-2 sm:px-3 w-[150px] min-w-[150px] max-w-[156px] sm:w-auto sm:min-w-[232px] sm:max-w-none">
+                          Constellation
                         </th>
                         {weekColumns.map((col) => (
                           <th
                             key={col.iso}
                             data-today-col={col.isToday ? 'true' : undefined}
-                            className={`border-b border-[#8E6747]/16 dark:border-[#D9B568]/16 py-2 px-1 text-center w-[54px] min-w-[54px] ${
+                            className={`border-b border-[#14161A]/10 dark:border-[#F4F1EA]/10 py-2.5 px-1 text-center w-[58px] min-w-[58px] ${
                               col.isToday
-                                ? 'bg-[#E5EFE8] dark:bg-[#2A2318] text-[#1D4A2E] dark:text-[#E7C87E]'
+                                ? 'bg-[#D6B97A]/14 dark:bg-[#D6B97A]/10 text-[#8C6F34] dark:text-[#E7CA89]'
                                 : col.isWeekend
-                                  ? 'bg-[#F3EBDC] dark:bg-[#14100D]'
-                                  : 'bg-[#FAF4E8] dark:bg-[#17130F]'
+                                  ? 'bg-[#14161A]/[0.02] dark:bg-white/[0.015]'
+                                  : ''
                             }`}
                           >
                             <div className="flex flex-col items-center leading-tight">
                               <span>{col.isToday ? 'Today' : col.dayShort}</span>
-                              <span className="font-mono text-[11px] font-semibold tabular-nums mt-0.5">
+                              <span className="font-mono text-[11.5px] font-medium tabular-nums mt-0.5">
                                 {col.dayNum}
                               </span>
                             </div>
                           </th>
                         ))}
-                        <th className="bg-[#FAF4E8] dark:bg-[#17130F] border-b border-[#8E6747]/16 dark:border-[#D9B568]/16 py-2.5 pl-2 pr-4 sm:pr-5 text-right w-[86px] min-w-[86px]">
-                          Score
+                        <th className="border-b border-[#14161A]/10 dark:border-[#F4F1EA]/10 py-3 pl-2 pr-5 sm:pr-6 text-right w-[90px] min-w-[90px]">
+                          Ratio
                         </th>
                       </tr>
                     </thead>
@@ -621,39 +667,38 @@ export function TimetableSheet({
                         const doneToday = isGoalCompletedOnDate(goal, activeDateIso);
                         const rowBorder =
                           idx < activeGoals.length - 1
-                            ? 'border-b border-[#8E6747]/12 dark:border-[#D9B568]/10'
+                            ? 'border-b border-[#14161A]/8 dark:border-[#F4F1EA]/8'
                             : '';
 
                         return (
                           <tr
                             key={goal.id}
                             data-testid={`timetable-row-${goal.id}`}
-                            className="group hover:bg-[#FBF6EB]/75 dark:hover:bg-[#231C16] transition-colors"
+                            className="group hover:bg-[#D6B97A]/[0.05] dark:hover:bg-[#D6B97A]/[0.04] transition-colors"
                           >
-                            <td className={`hidden sm:table-cell sm:sticky sm:left-0 z-20 bg-[#FFFDF8] dark:bg-[#1B1612] group-hover:bg-[#FBF6EB] dark:group-hover:bg-[#231C16] ${rowBorder} py-3 pl-5 pr-2 font-mono text-[12px] font-semibold tabular-nums text-[#3E3328] dark:text-[#D9B568] whitespace-nowrap align-middle transition-colors`}>
+                            <td className={`hidden sm:table-cell sm:sticky sm:left-0 z-20 star-map-sticky ${rowBorder} py-3.5 pl-6 pr-2 font-mono text-[11.5px] tabular-nums text-[#6A6760] dark:text-[#D6B97A] whitespace-nowrap align-middle`}>
                               {formatTime12h(goal.time)}
                             </td>
 
-                            {/* Pinned Goal Name cell — stays aside cleanly while scrolling cubes */}
-                            <td className={`sticky left-0 sm:left-[92px] z-20 bg-[#FFFDF8] dark:bg-[#1B1612] group-hover:bg-[#FBF6EB] dark:group-hover:bg-[#231C16] ${rowBorder} border-r border-[#8E6747]/18 dark:border-[#D9B568]/18 shadow-[4px_0_10px_-6px_rgba(28,38,31,0.22)] dark:shadow-[4px_0_12px_-6px_rgba(0,0,0,0.72)] py-2 pl-3.5 pr-2 sm:px-2.5 w-[148px] min-w-[148px] max-w-[152px] sm:w-auto sm:min-w-[230px] sm:max-w-none align-middle transition-colors`}>
+                            <td className={`sticky left-0 sm:left-[96px] z-20 star-map-sticky ${rowBorder} border-r border-[#14161A]/10 dark:border-[#F4F1EA]/10 py-2.5 pl-4 pr-2 sm:px-3 w-[150px] min-w-[150px] max-w-[156px] sm:w-auto sm:min-w-[232px] sm:max-w-none align-middle`}>
                               <button
                                 type="button"
                                 data-testid={`timetable-edit-goal-${goal.id}`}
                                 onClick={() => openEditor(goal)}
-                                className="w-full min-h-[44px] flex items-center justify-between gap-1.5 text-left rounded-lg px-1 -mx-1 hover:bg-[#EFE6D6]/65 dark:hover:bg-[#2E241C] cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4A2E] dark:focus-visible:ring-[#4FA975]"
+                                className="w-full min-h-[44px] flex items-center justify-between gap-2 text-left rounded-lg px-1.5 -mx-1.5 hover:bg-[#14161A]/[0.04] dark:hover:bg-[#F4F1EA]/[0.05] cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D6B97A]"
                               >
                                 <div className="min-w-0">
                                   <p
-                                    className={`text-[13px] sm:text-[14px] font-semibold leading-snug line-clamp-2 sm:truncate ${
+                                    className={`text-[13.5px] sm:text-[14px] font-medium leading-snug line-clamp-2 sm:truncate ${
                                       doneToday
-                                        ? 'text-[#7D6552] dark:text-[#8C7F6D] line-through'
-                                        : 'text-[#1C261F] dark:text-[#F4ECE0]'
+                                        ? 'text-[#7A766E] dark:text-[#8E8980] line-through decoration-[#D6B97A]/60'
+                                        : 'text-[#14161A] dark:text-[#F4F1EA]'
                                     }`}
                                   >
                                     {goal.title}
                                   </p>
-                                  <p className="text-[10.5px] sm:text-[11px] text-[#6C5E4E] dark:text-[#B0A28E] tabular-nums truncate mt-0.5">
-                                    <span className="sm:hidden font-mono font-semibold text-[#1D4A2E] dark:text-[#D9B568]">
+                                  <p className="font-mono text-[10.5px] text-[#6A6760] dark:text-[#8E8980] tabular-nums truncate mt-0.5">
+                                    <span className="sm:hidden text-[#8C6F34] dark:text-[#D6B97A]">
                                       {formatTime12h(goal.time)} ·{' '}
                                     </span>
                                     {formatDurationCompact(goal.durationMinutes)}
@@ -664,14 +709,14 @@ export function TimetableSheet({
                                   </p>
                                 </div>
                                 <Edit3
-                                  className="hidden sm:block w-3.5 h-3.5 text-[#8C7D6B] dark:text-[#B0A28E] opacity-55 group-hover:opacity-100 shrink-0 transition-opacity"
+                                  className="hidden sm:block w-3.5 h-3.5 text-[#8E8980] opacity-40 group-hover:opacity-100 shrink-0 transition-opacity"
                                   aria-hidden="true"
                                 />
                               </button>
                             </td>
 
-                            {/* Single 7-Day Small Completion Cubes (Today highlighted clearly) */}
-                            {weekColumns.map((col) => {
+                            {/* Star Node Coordinate Track */}
+                            {weekColumns.map((col, colIdx) => {
                               const scheduled = isGoalScheduledOnDate(
                                 goal,
                                 col.iso,
@@ -679,17 +724,47 @@ export function TimetableSheet({
                               );
                               const checked = isGoalCompletedOnDate(goal, col.iso);
                               const isFuture = isFutureDateIso(col.iso, activeDateIso);
+                              const igniteKey = `${goal.id}:${col.iso}`;
+                              const justLit = Boolean(recentlyIgnited[igniteKey]);
+                              const prevChecked =
+                                colIdx > 0 && isGoalCompletedOnDate(goal, weekColumns[colIdx - 1].iso);
+                              const nextChecked =
+                                colIdx < weekColumns.length - 1 &&
+                                isGoalCompletedOnDate(goal, weekColumns[colIdx + 1].iso);
+
                               return (
                                 <td
                                   key={col.iso}
-                                  className={`${rowBorder} py-2 px-1 text-center align-middle ${
+                                  className={`${rowBorder} relative py-2 px-1 text-center align-middle ${
                                     col.isToday
-                                      ? 'bg-[#E5EFE8]/55 dark:bg-[#D9B568]/10'
+                                      ? 'bg-[#D6B97A]/[0.09] dark:bg-[#D6B97A]/[0.06]'
                                       : col.isWeekend
-                                        ? 'bg-[#F3EBDC]/42 dark:bg-[#14100D]/55'
+                                        ? 'bg-[#14161A]/[0.02] dark:bg-white/[0.012]'
                                         : ''
                                   }`}
                                 >
+                                  {/* Constellation Axis Connector Lines */}
+                                  {colIdx > 0 && (
+                                    <span
+                                      aria-hidden="true"
+                                      className={`pointer-events-none absolute top-1/2 left-0 w-1/2 h-[1.5px] -translate-y-1/2 transition-colors duration-300 ${
+                                        checked && prevChecked
+                                          ? 'bg-[#D6B97A]/80'
+                                          : 'bg-[#14161A]/8 dark:bg-[#F4F1EA]/8'
+                                      }`}
+                                    />
+                                  )}
+                                  {colIdx < weekColumns.length - 1 && (
+                                    <span
+                                      aria-hidden="true"
+                                      className={`pointer-events-none absolute top-1/2 right-0 w-1/2 h-[1.5px] -translate-y-1/2 transition-colors duration-300 ${
+                                        checked && nextChecked
+                                          ? 'bg-[#D6B97A]/80'
+                                          : 'bg-[#14161A]/8 dark:bg-[#F4F1EA]/8'
+                                      }`}
+                                    />
+                                  )}
+
                                   <button
                                     type="button"
                                     data-testid={
@@ -700,33 +775,53 @@ export function TimetableSheet({
                                     aria-label={`${goal.title}, ${col.isToday ? 'Today' : `${col.dayShort} ${col.dayNum}`}: ${isFuture ? 'upcoming (locked until that day)' : checked ? 'completed' : scheduled ? 'open' : 'rest day'}`}
                                     aria-pressed={checked}
                                     onClick={() => handleCubeClick(goal, col.iso)}
-                                    className="w-11 h-11 sm:w-10 sm:h-10 mx-auto inline-flex items-center justify-center rounded-md cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4A2E] dark:focus-visible:ring-[#4FA975]"
+                                    className="relative z-10 w-11 h-11 sm:w-10 sm:h-10 mx-auto inline-flex items-center justify-center rounded-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D6B97A]"
                                   >
+                                    {col.isToday && !checked && (
+                                      <span
+                                        aria-hidden="true"
+                                        className="cosmic-reticle-pulse absolute w-8 h-8 rounded-full border border-[#D6B97A]/55"
+                                      />
+                                    )}
+                                    {justLit && (
+                                      <span
+                                        aria-hidden="true"
+                                        className="cosmic-halo-expand absolute w-7 h-7 rounded-full border border-[#E7CA89]"
+                                      />
+                                    )}
                                     <span
-                                      className={`${col.isToday ? 'w-6 h-6 rounded-[5px]' : 'w-5 h-5 rounded-[4px]'} inline-flex items-center justify-center transition-all ${
+                                      className={`relative rounded-full inline-flex items-center justify-center transition-all duration-200 ${
+                                        col.isToday ? 'w-7 h-7' : 'w-6 h-6'
+                                      } ${
                                         checked
-                                          ? 'bg-[#1D4A2E] dark:bg-[#4FA975] border border-[#153922] dark:border-[#6BC590] text-white dark:text-[#0D1610] shadow-xs dark:shadow-[0_0_10px_-2px_rgba(79,169,117,0.55)] book-check-pop'
+                                          ? `star-map-node-done text-[#090B0E] dark:text-[#090B0E] ${justLit ? 'cosmic-star-ignite' : ''}`
                                           : col.isToday
-                                            ? 'bg-white dark:bg-[#221B15] border-2 border-[#1D4A2E] dark:border-[#D9B568] shadow-2xs'
+                                            ? 'bg-[#FFFFFF] dark:bg-[#0E1117] border-[1.5px] border-[#8C6F34] dark:border-[#D6B97A]'
                                             : isFuture
-                                              ? 'bg-[#FAF5EB]/55 dark:bg-[#16120E]/60 border border-dashed border-[#BFAD85]/60 dark:border-[#D9B568]/24 opacity-65'
+                                              ? 'bg-transparent border border-dashed border-[#14161A]/20 dark:border-[#F4F1EA]/18 opacity-60'
                                               : scheduled
-                                                ? 'bg-[#FAF5EB] dark:bg-[#261E18] border border-[#BFAD85]/70 dark:border-[#D9B568]/30 hover:border-[#1D4A2E] dark:hover:border-[#4FA975]'
-                                                : 'bg-transparent border border-dashed border-[#BFAD85]/40 dark:border-[#D9B568]/16'
+                                                ? 'bg-[#FFFFFF]/80 dark:bg-[#0E1117] border border-[#14161A]/28 dark:border-[#D6B97A]/34 hover:border-[#8C6F34] dark:hover:border-[#E7CA89] hover:scale-110'
+                                                : 'bg-transparent border border-dashed border-[#14161A]/14 dark:border-[#F4F1EA]/12'
                                       }`}
                                     >
-                                      {checked && <Check className="w-3.5 h-3.5 stroke-[3]" />}
+                                      {checked ? (
+                                        <StarGlyph className="w-3 h-3 text-[#F4F1EA] dark:text-[#090B0E]" />
+                                      ) : col.isToday ? (
+                                        <span className="w-1.5 h-1.5 rounded-full bg-[#8C6F34] dark:bg-[#D6B97A]" />
+                                      ) : scheduled && !isFuture ? (
+                                        <span className="w-1 h-1 rounded-full bg-[#14161A]/28 dark:bg-[#F4F1EA]/30" />
+                                      ) : null}
                                     </span>
                                   </button>
                                 </td>
                               );
                             })}
 
-                            <td className={`${rowBorder} py-2.5 pl-2 pr-4 sm:pr-5 text-right font-mono tabular-nums whitespace-nowrap align-middle`}>
-                              <span className="text-[13px] font-semibold text-[#1C261F] dark:text-[#F4ECE0]">
+                            <td className={`${rowBorder} py-2.5 pl-2 pr-5 sm:pr-6 text-right font-mono tabular-nums whitespace-nowrap align-middle`}>
+                              <span className="text-[13px] font-medium text-[#14161A] dark:text-[#F4F1EA]">
                                 {weekly.done}/{weekly.total}
                               </span>
-                              <span className="block text-[10.5px] text-[#6C5E4E] dark:text-[#B0A28E]">
+                              <span className="block text-[10.5px] text-[#8C6F34] dark:text-[#D6B97A]">
                                 {weekly.streak > 0 ? `${weekly.streak}d streak` : '—'}
                               </span>
                             </td>
@@ -739,10 +834,10 @@ export function TimetableSheet({
               </div>
             )}
 
-            {/* MONTH VIEW */}
+            {/* MONTH STAR CHART */}
             {viewMode === 'monthly' && (
-              <div>
-                <p className="sm:hidden px-3.5 py-1.5 text-[10.5px] font-medium text-[#6C5E4E] dark:text-[#B0A28E] bg-[#FAF4E8]/70 dark:bg-[#16120E] border-b border-[#8E6747]/12 dark:border-[#D9B568]/12 flex items-center justify-between">
+              <div key="horizon-monthly" className="cosmic-horizon-warp">
+                <p className="sm:hidden px-4 py-1.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[#6A6760] dark:text-[#9E988D] border-b border-[#14161A]/8 dark:border-[#F4F1EA]/8 flex items-center justify-between">
                   <span>Tap goal to edit</span>
                   <span>Swipe dates →</span>
                 </p>
@@ -753,34 +848,34 @@ export function TimetableSheet({
                 >
                   <table className="w-full border-separate border-spacing-0 text-left">
                     <thead>
-                      <tr className="text-[10px] font-semibold text-[#6C5E4E] dark:text-[#B0A28E]">
-                        <th className="sticky left-0 z-30 bg-[#FAF4E8] dark:bg-[#17130F] border-b border-r border-[#8E6747]/18 dark:border-[#D9B568]/18 shadow-[4px_0_10px_-6px_rgba(28,38,31,0.22)] dark:shadow-[4px_0_12px_-6px_rgba(0,0,0,0.72)] py-2 pl-3.5 pr-2 w-[144px] min-w-[144px] max-w-[148px] sm:w-auto sm:min-w-[210px] sm:max-w-none">
-                          Goal
+                      <tr className="font-mono text-[10px] text-[#6A6760] dark:text-[#9E988D]">
+                        <th className="sticky left-0 z-30 star-map-sticky border-b border-r border-[#14161A]/10 dark:border-[#F4F1EA]/10 py-2.5 pl-4 pr-2 w-[144px] min-w-[144px] max-w-[150px] sm:w-auto sm:min-w-[214px] sm:max-w-none uppercase tracking-[0.14em]">
+                          Constellation
                         </th>
                         {monthColumns.map((col) => (
                           <th
                             key={col.iso}
                             data-today-col={col.isToday ? 'true' : undefined}
-                            className={`border-b border-[#8E6747]/16 dark:border-[#D9B568]/16 py-1.5 px-0.5 text-center min-w-[30px] sm:min-w-[28px] ${
+                            className={`border-b border-[#14161A]/10 dark:border-[#F4F1EA]/10 py-2 px-0.5 text-center min-w-[30px] sm:min-w-[28px] ${
                               col.isToday
-                                ? 'bg-[#E5EFE8] dark:bg-[#2A2318] text-[#1D4A2E] dark:text-[#E7C87E]'
+                                ? 'bg-[#D6B97A]/14 dark:bg-[#D6B97A]/12 text-[#8C6F34] dark:text-[#E7CA89]'
                                 : col.isWeekend
-                                  ? 'bg-[#F2E9D9] dark:bg-[#14100D]'
-                                  : 'bg-[#FAF4E8] dark:bg-[#17130F]'
+                                  ? 'bg-[#14161A]/[0.025] dark:bg-white/[0.015]'
+                                  : ''
                             }`}
                           >
                             <div className="flex flex-col items-center leading-none">
-                              <span className="font-mono text-[10.5px] font-semibold tabular-nums">
+                              <span className="font-mono text-[10.5px] font-medium tabular-nums">
                                 {col.dayNumber}
                               </span>
-                              <span className="text-[9px] font-medium opacity-75 mt-0.5">
+                              <span className="text-[9px] opacity-70 mt-0.5">
                                 {col.weekdayInitial}
                               </span>
                             </div>
                           </th>
                         ))}
-                        <th className="sm:sticky sm:right-0 sm:z-30 bg-[#FAF4E8] dark:bg-[#17130F] border-b border-l border-[#8E6747]/14 dark:border-[#D9B568]/14 py-2 pl-2 pr-4 text-right min-w-[70px]">
-                          Done / %
+                        <th className="sm:sticky sm:right-0 sm:z-30 star-map-sticky border-b border-l border-[#14161A]/10 dark:border-[#F4F1EA]/10 py-2.5 pl-2 pr-4 text-right min-w-[74px] uppercase tracking-[0.1em]">
+                          Done
                         </th>
                       </tr>
                     </thead>
@@ -800,30 +895,30 @@ export function TimetableSheet({
                             : Math.round((totalDone / totalScheduled) * 100);
                         const rowBorder =
                           idx < activeGoals.length - 1
-                            ? 'border-b border-[#8E6747]/12 dark:border-[#D9B568]/10'
+                            ? 'border-b border-[#14161A]/8 dark:border-[#F4F1EA]/8'
                             : '';
 
                         return (
                           <tr
                             key={goal.id}
-                            className="group hover:bg-[#FBF6EB]/75 dark:hover:bg-[#231C16] transition-colors"
+                            className="group hover:bg-[#D6B97A]/[0.045] dark:hover:bg-[#D6B97A]/[0.035] transition-colors"
                           >
-                            <td className={`sticky left-0 z-20 bg-[#FFFDF8] dark:bg-[#1B1612] group-hover:bg-[#FBF6EB] dark:group-hover:bg-[#231C16] ${rowBorder} border-r border-[#8E6747]/18 dark:border-[#D9B568]/18 shadow-[4px_0_10px_-6px_rgba(28,38,31,0.22)] dark:shadow-[4px_0_12px_-6px_rgba(0,0,0,0.72)] py-1.5 pl-3.5 pr-2 w-[144px] min-w-[144px] max-w-[148px] sm:w-auto sm:min-w-[210px] sm:max-w-none align-middle transition-colors`}>
+                            <td className={`sticky left-0 z-20 star-map-sticky ${rowBorder} border-r border-[#14161A]/10 dark:border-[#F4F1EA]/10 py-1.5 pl-4 pr-2 w-[144px] min-w-[144px] max-w-[150px] sm:w-auto sm:min-w-[214px] sm:max-w-none align-middle`}>
                               <button
                                 type="button"
                                 onClick={() => openEditor(goal)}
-                                className="w-full min-h-[38px] text-left rounded-md px-1 -mx-1 hover:bg-[#EFE6D6]/65 dark:hover:bg-[#2E241C] cursor-pointer flex items-center justify-between gap-1.5"
+                                className="w-full min-h-[38px] text-left rounded-md px-1 -mx-1 hover:bg-[#14161A]/[0.04] dark:hover:bg-[#F4F1EA]/[0.05] cursor-pointer flex items-center justify-between gap-1.5"
                               >
                                 <div className="min-w-0">
-                                  <p className="text-[12px] sm:text-[12.5px] font-semibold text-[#1C261F] dark:text-[#F4ECE0] truncate">
+                                  <p className="text-[12.5px] font-medium text-[#14161A] dark:text-[#F4F1EA] truncate">
                                     {goal.title}
                                   </p>
-                                  <p className="font-mono text-[10px] text-[#6C5E4E] dark:text-[#B0A28E] tabular-nums truncate">
+                                  <p className="font-mono text-[10px] text-[#6A6760] dark:text-[#8E8980] tabular-nums truncate">
                                     {goal.time} · {formatDurationCompact(goal.durationMinutes)}
                                   </p>
                                 </div>
                                 <Edit3
-                                  className="hidden sm:block w-3 h-3 text-[#8C7D6B] dark:text-[#B0A28E] opacity-40 group-hover:opacity-100 shrink-0"
+                                  className="hidden sm:block w-3 h-3 text-[#8E8980] opacity-40 group-hover:opacity-100 shrink-0"
                                   aria-hidden="true"
                                 />
                               </button>
@@ -837,14 +932,16 @@ export function TimetableSheet({
                               );
                               const checked = isGoalCompletedOnDate(goal, col.iso);
                               const isFuture = isFutureDateIso(col.iso, activeDateIso);
+                              const igniteKey = `${goal.id}:${col.iso}`;
+                              const justLit = Boolean(recentlyIgnited[igniteKey]);
                               return (
                                 <td
                                   key={col.iso}
                                   className={`${rowBorder} p-0.5 text-center align-middle ${
                                     col.isToday
-                                      ? 'bg-[#E5EFE8]/55 dark:bg-[#D9B568]/10'
+                                      ? 'bg-[#D6B97A]/[0.1] dark:bg-[#D6B97A]/[0.07]'
                                       : col.isWeekend
-                                        ? 'bg-[#F2E9D9]/45 dark:bg-[#14100D]/55'
+                                        ? 'bg-[#14161A]/[0.02] dark:bg-white/[0.012]'
                                         : ''
                                   }`}
                                 >
@@ -854,33 +951,35 @@ export function TimetableSheet({
                                     aria-label={`${goal.title}, day ${col.dayNumber}: ${isFuture ? 'upcoming (locked)' : checked ? 'completed' : 'open'}`}
                                     aria-pressed={checked}
                                     onClick={() => handleCubeClick(goal, col.iso)}
-                                    className="w-7 h-7 sm:w-6 sm:h-6 min-w-[26px] min-h-[26px] sm:min-w-[24px] sm:min-h-[24px] mx-auto inline-flex items-center justify-center rounded-[4px] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4A2E] dark:focus-visible:ring-[#4FA975]"
+                                    className="w-7 h-7 sm:w-6 sm:h-6 min-w-[26px] min-h-[26px] sm:min-w-[24px] sm:min-h-[24px] mx-auto inline-flex items-center justify-center rounded-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D6B97A]"
                                   >
                                     <span
-                                      className={`w-[18px] h-[18px] sm:w-[17px] sm:h-[17px] rounded-[3px] inline-flex items-center justify-center transition-colors ${
+                                      className={`w-[16px] h-[16px] sm:w-[15px] sm:h-[15px] rounded-full inline-flex items-center justify-center transition-all duration-150 ${
                                         checked
-                                          ? 'bg-[#1D4A2E] dark:bg-[#4FA975] border border-[#153922] dark:border-[#6BC590] text-white dark:text-[#0D1610]'
+                                          ? `star-map-node-done ${justLit ? 'cosmic-star-ignite' : ''}`
                                           : col.isToday
-                                            ? 'bg-white dark:bg-[#221B15] border-[1.5px] border-[#1D4A2E] dark:border-[#D9B568]'
+                                            ? 'bg-transparent border-[1.5px] border-[#8C6F34] dark:border-[#D6B97A]'
                                             : isFuture
-                                              ? 'bg-[#FAF5EB]/55 dark:bg-[#16120E]/60 border border-dashed border-[#BFAD85]/55 dark:border-[#D9B568]/22 opacity-60'
+                                              ? 'bg-transparent border border-dashed border-[#14161A]/18 dark:border-[#F4F1EA]/16 opacity-55'
                                               : scheduled
-                                                ? 'bg-[#FAF5EB] dark:bg-[#261E18] border border-[#BFAD85]/65 dark:border-[#D9B568]/28 hover:border-[#1D4A2E] dark:hover:border-[#4FA975]'
-                                                : 'bg-transparent border border-dashed border-[#BFAD85]/35 dark:border-[#D9B568]/14'
+                                                ? 'bg-transparent border border-[#14161A]/24 dark:border-[#D6B97A]/28 hover:border-[#8C6F34] dark:hover:border-[#E7CA89]'
+                                                : 'bg-transparent border border-dashed border-[#14161A]/12 dark:border-[#F4F1EA]/10'
                                       }`}
                                     >
-                                      {checked && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                                      {checked && (
+                                        <span className="w-[4.5px] h-[4.5px] rounded-full bg-[#F4F1EA] dark:bg-[#090B0E]" />
+                                      )}
                                     </span>
                                   </button>
                                 </td>
                               );
                             })}
 
-                            <td className={`sm:sticky sm:right-0 sm:z-20 bg-[#FFFDF8] dark:bg-[#1B1612] group-hover:bg-[#FBF6EB] dark:group-hover:bg-[#231C16] ${rowBorder} border-l border-[#8E6747]/14 dark:border-[#D9B568]/14 py-2 pl-2 pr-4 text-right font-mono tabular-nums whitespace-nowrap align-middle transition-colors`}>
-                              <span className="text-[11.5px] font-semibold text-[#1C261F] dark:text-[#F4ECE0]">
+                            <td className={`sm:sticky sm:right-0 sm:z-20 star-map-sticky ${rowBorder} border-l border-[#14161A]/10 dark:border-[#F4F1EA]/10 py-2 pl-2 pr-4 text-right font-mono tabular-nums whitespace-nowrap align-middle`}>
+                              <span className="text-[11.5px] font-medium text-[#14161A] dark:text-[#F4F1EA]">
                                 {totalDone}/{totalScheduled}
                               </span>
-                              <span className="block text-[10px] text-[#1D4A2E] dark:text-[#4FA975] font-semibold">
+                              <span className="block text-[10px] text-[#8C6F34] dark:text-[#D6B97A]">
                                 {pct}%
                               </span>
                             </td>
@@ -893,10 +992,10 @@ export function TimetableSheet({
               </div>
             )}
 
-            {/* 90-DAY VIEW */}
+            {/* 90-DAY ORBITAL SPRINT */}
             {viewMode === 'ninety' && (
-              <div className="flex flex-col">
-                <p className="sm:hidden px-3.5 py-1.5 text-[10.5px] font-medium text-[#6C5E4E] dark:text-[#B0A28E] bg-[#FAF4E8]/70 dark:bg-[#16120E] border-b border-[#8E6747]/12 dark:border-[#D9B568]/12 flex items-center justify-between">
+              <div key="horizon-ninety" className="cosmic-horizon-warp flex flex-col">
+                <p className="sm:hidden px-4 py-1.5 font-mono text-[10px] uppercase tracking-[0.12em] text-[#6A6760] dark:text-[#9E988D] border-b border-[#14161A]/8 dark:border-[#F4F1EA]/8 flex items-center justify-between">
                   <span>Tap goal to edit</span>
                   <span>Swipe weeks →</span>
                 </p>
@@ -907,47 +1006,47 @@ export function TimetableSheet({
                 >
                   <table className="w-full border-separate border-spacing-0 text-left min-w-[680px]">
                     <thead>
-                      <tr className="text-[10.5px] font-semibold text-[#3E3328] dark:text-[#C2B49F]">
-                        <th className="sticky left-0 z-30 bg-[#F5ECDA] dark:bg-[#19140F] border-b border-r border-[#8E6747]/18 dark:border-[#D9B568]/18 shadow-[4px_0_10px_-6px_rgba(28,38,31,0.22)] dark:shadow-[4px_0_12px_-6px_rgba(0,0,0,0.72)] py-2 pl-3.5 sm:pl-5 pr-2 w-[148px] min-w-[148px] max-w-[152px] sm:w-auto sm:min-w-[200px] sm:max-w-none">
-                          3-Phase Sprint
+                      <tr className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#6A6760] dark:text-[#9E988D]">
+                        <th className="sticky left-0 z-30 star-map-sticky border-b border-r border-[#14161A]/10 dark:border-[#F4F1EA]/10 py-2.5 pl-4 sm:pl-6 pr-2 w-[148px] min-w-[148px] max-w-[154px] sm:w-auto sm:min-w-[206px] sm:max-w-none">
+                          90-Day Arc
                         </th>
                         {SPRINT_PHASES.map((phase) => (
                           <th
                             key={phase.key}
                             colSpan={4}
-                            className="bg-[#F5ECDA] dark:bg-[#19140F] border-b border-r last:border-r-0 border-[#8E6747]/15 dark:border-[#D9B568]/14 py-2 px-2 text-center"
+                            className="border-b border-r last:border-r-0 border-[#14161A]/8 dark:border-[#F4F1EA]/8 py-2.5 px-2 text-center"
                           >
-                            <span className="font-display text-[13px] sm:text-[13.5px] font-semibold text-[#1C261F] dark:text-[#F4ECE0]">
+                            <span className="font-display normal-case tracking-normal text-[13.5px] font-medium text-[#14161A] dark:text-[#F4F1EA]">
                               {phase.label}
                             </span>
                           </th>
                         ))}
-                        <th className="bg-[#F5ECDA] dark:bg-[#19140F] border-b border-[#8E6747]/15 dark:border-[#D9B568]/16 py-2 pl-2 pr-5 text-right">
-                          90d %
+                        <th className="border-b border-[#14161A]/10 dark:border-[#F4F1EA]/10 py-2.5 pl-2 pr-5 sm:pr-6 text-right">
+                          %
                         </th>
                       </tr>
-                      <tr className="text-[10px] font-semibold text-[#6C5E4E] dark:text-[#B0A28E]">
-                        <th className="sticky left-0 z-30 bg-[#FAF4E8] dark:bg-[#16120E] border-b border-r border-[#8E6747]/18 dark:border-[#D9B568]/18 shadow-[4px_0_10px_-6px_rgba(28,38,31,0.22)] dark:shadow-[4px_0_12px_-6px_rgba(0,0,0,0.72)] py-2 pl-3.5 sm:pl-5 pr-2 w-[148px] min-w-[148px] max-w-[152px] sm:w-auto sm:min-w-[200px] sm:max-w-none">
-                          Goal
+                      <tr className="font-mono text-[9.5px] text-[#6A6760] dark:text-[#9E988D]">
+                        <th className="sticky left-0 z-30 star-map-sticky border-b border-r border-[#14161A]/10 dark:border-[#F4F1EA]/10 py-2 pl-4 sm:pl-6 pr-2 w-[148px] min-w-[148px] max-w-[154px] sm:w-auto sm:min-w-[206px] sm:max-w-none uppercase tracking-[0.14em]">
+                          Constellation
                         </th>
                         {sprintWeeks.map((week) => (
                           <th
                             key={week.weekIndex}
                             data-today-col={week.isCurrentWeek ? 'true' : undefined}
-                            className={`border-b border-[#8E6747]/18 dark:border-[#D9B568]/16 py-1.5 px-1 text-center w-[44px] min-w-[44px] ${
+                            className={`border-b border-[#14161A]/10 dark:border-[#F4F1EA]/10 py-2 px-1 text-center w-[46px] min-w-[46px] ${
                               week.isCurrentWeek
-                                ? 'bg-[#E5EFE8] dark:bg-[#2A2318] text-[#1D4A2E] dark:text-[#E7C87E]'
-                                : 'bg-[#FAF4E8] dark:bg-[#16120E]'
+                                ? 'bg-[#D6B97A]/14 dark:bg-[#D6B97A]/10 text-[#8C6F34] dark:text-[#E7CA89]'
+                                : ''
                             }`}
                           >
-                            <div className="font-mono">{week.label}</div>
-                            <div className="text-[8.5px] font-normal opacity-75">
+                            <div>{week.label}</div>
+                            <div className="text-[8.5px] opacity-65 mt-0.5">
                               {week.dateRangeLabel}
                             </div>
                           </th>
                         ))}
-                        <th className="bg-[#FAF4E8] dark:bg-[#16120E] border-b border-[#8E6747]/18 dark:border-[#D9B568]/16 py-2 pl-2 pr-5 text-right w-[68px]">
-                          Done
+                        <th className="border-b border-[#14161A]/10 dark:border-[#F4F1EA]/10 py-2 pl-2 pr-5 sm:pr-6 text-right w-[68px] uppercase tracking-[0.1em]">
+                          Arc
                         </th>
                       </tr>
                     </thead>
@@ -976,36 +1075,36 @@ export function TimetableSheet({
                             : Math.round((sprintDone / sprintScheduled) * 100);
                         const rowBorder =
                           idx < activeGoals.length - 1
-                            ? 'border-b border-[#8E6747]/12 dark:border-[#D9B568]/10'
+                            ? 'border-b border-[#14161A]/8 dark:border-[#F4F1EA]/8'
                             : '';
 
                         return (
                           <tr
                             key={goal.id}
-                            className="group hover:bg-[#FBF6EB]/75 dark:hover:bg-[#231C16] transition-colors"
+                            className="group hover:bg-[#D6B97A]/[0.045] dark:hover:bg-[#D6B97A]/[0.035] transition-colors"
                           >
-                            <td className={`sticky left-0 z-20 bg-[#FFFDF8] dark:bg-[#1B1612] group-hover:bg-[#FBF6EB] dark:group-hover:bg-[#231C16] ${rowBorder} border-r border-[#8E6747]/18 dark:border-[#D9B568]/18 shadow-[4px_0_10px_-6px_rgba(28,38,31,0.22)] dark:shadow-[4px_0_12px_-6px_rgba(0,0,0,0.72)] py-2 pl-3.5 sm:pl-5 pr-2 w-[148px] min-w-[148px] max-w-[152px] sm:w-auto sm:min-w-[200px] sm:max-w-none align-middle transition-colors`}>
+                            <td className={`sticky left-0 z-20 star-map-sticky ${rowBorder} border-r border-[#14161A]/10 dark:border-[#F4F1EA]/10 py-2 pl-4 sm:pl-6 pr-2 w-[148px] min-w-[148px] max-w-[154px] sm:w-auto sm:min-w-[206px] sm:max-w-none align-middle`}>
                               <button
                                 type="button"
                                 onClick={() => openEditor(goal)}
-                                className="w-full min-h-[38px] text-left rounded-md px-1 -mx-1 hover:bg-[#EFE6D6]/65 dark:hover:bg-[#2E241C] cursor-pointer flex items-center justify-between gap-1.5"
+                                className="w-full min-h-[38px] text-left rounded-md px-1 -mx-1 hover:bg-[#14161A]/[0.04] dark:hover:bg-[#F4F1EA]/[0.05] cursor-pointer flex items-center justify-between gap-1.5"
                               >
                                 <div className="min-w-0">
-                                  <p className="text-[12.5px] sm:text-[13px] font-semibold text-[#1C261F] dark:text-[#F4ECE0] truncate">
+                                  <p className="text-[12.5px] sm:text-[13px] font-medium text-[#14161A] dark:text-[#F4F1EA] truncate">
                                     {goal.title}
                                   </p>
-                                  <p className="text-[10px] sm:text-[10.5px] text-[#6C5E4E] dark:text-[#B0A28E] tabular-nums truncate">
+                                  <p className="font-mono text-[10px] text-[#6A6760] dark:text-[#8E8980] tabular-nums truncate">
                                     {formatTime12h(goal.time)} · {getPhaseLabel(goal.phase)}
                                   </p>
                                 </div>
                                 <Edit3
-                                  className="hidden sm:block w-3.5 h-3.5 text-[#8C7D6B] dark:text-[#B0A28E] opacity-40 group-hover:opacity-100 shrink-0"
+                                  className="hidden sm:block w-3.5 h-3.5 text-[#8E8980] opacity-40 group-hover:opacity-100 shrink-0"
                                   aria-hidden="true"
                                 />
                               </button>
                             </td>
 
-                            {weekStates.map(({ week, wDone, wSched }) => {
+                            {weekStates.map(({ week, wDone, wSched }, wIdx) => {
                               const ratio = wSched === 0 ? 0 : wDone / wSched;
                               const isStrong = ratio >= 0.7;
                               const isPartial = wDone > 0 && !isStrong;
@@ -1016,32 +1115,40 @@ export function TimetableSheet({
                               return (
                                 <td
                                   key={week.weekIndex}
-                                  className={`${rowBorder} py-2 px-1 text-center align-middle ${
-                                    week.isCurrentWeek ? 'bg-[#E5EFE8]/45 dark:bg-[#D9B568]/10' : ''
+                                  className={`${rowBorder} relative py-2 px-1 text-center align-middle ${
+                                    week.isCurrentWeek
+                                      ? 'bg-[#D6B97A]/[0.09] dark:bg-[#D6B97A]/[0.06]'
+                                      : ''
                                   }`}
                                 >
+                                  {wIdx > 0 && (
+                                    <span
+                                      aria-hidden="true"
+                                      className="pointer-events-none absolute top-1/2 left-0 right-0 h-px -translate-y-1/2 bg-[#14161A]/8 dark:bg-[#F4F1EA]/8"
+                                    />
+                                  )}
                                   <button
                                     type="button"
                                     aria-label={`${goal.title}, ${week.label}: ${isFutureWeek ? 'upcoming week (locked)' : `${wDone} of ${wSched} days`}`}
                                     onClick={() => handleCubeClick(goal, week.primaryDateIso)}
                                     title={`${week.label}: ${wDone}/${wSched} days completed`}
-                                    className="w-9 h-9 sm:w-8 sm:h-8 mx-auto inline-flex items-center justify-center rounded-md cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4A2E] dark:focus-visible:ring-[#4FA975]"
+                                    className="relative z-10 w-9 h-9 sm:w-8 sm:h-8 mx-auto inline-flex items-center justify-center rounded-full cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D6B97A]"
                                   >
                                     <span
-                                      className={`w-5 h-5 rounded-[4px] inline-flex items-center justify-center font-mono text-[9px] font-bold transition-colors ${
+                                      className={`w-6 h-6 rounded-full inline-flex items-center justify-center font-mono text-[9.5px] font-semibold transition-all ${
                                         isStrong
-                                          ? 'bg-[#1D4A2E] dark:bg-[#4FA975] border border-[#153922] dark:border-[#6BC590] text-white dark:text-[#0D1610]'
+                                          ? 'star-map-node-done text-[#F4F1EA] dark:text-[#090B0E]'
                                           : isPartial
-                                            ? 'bg-[#E5EFE8] dark:bg-[#D9B568]/24 border border-[#1D4A2E]/45 dark:border-[#D9B568]/55 text-[#1D4A2E] dark:text-[#E7C87E]'
+                                            ? 'bg-[#D6B97A]/20 border border-[#D6B97A]/60 text-[#8C6F34] dark:text-[#E7CA89]'
                                             : week.isCurrentWeek
-                                              ? 'bg-white dark:bg-[#221B15] border-[1.5px] border-[#1D4A2E] dark:border-[#D9B568]'
+                                              ? 'bg-[#FFFFFF] dark:bg-[#0E1117] border-[1.5px] border-[#8C6F34] dark:border-[#D6B97A]'
                                               : isFutureWeek
-                                                ? 'bg-[#FAF5EB]/55 dark:bg-[#16120E]/60 border border-dashed border-[#BFAD85]/55 dark:border-[#D9B568]/22 opacity-60'
-                                                : 'bg-[#FAF5EB] dark:bg-[#261E18] border border-[#BFAD85]/65 dark:border-[#D9B568]/28'
+                                                ? 'bg-transparent border border-dashed border-[#14161A]/18 dark:border-[#F4F1EA]/16 opacity-55'
+                                                : 'bg-[#FFFFFF]/70 dark:bg-[#0E1117] border border-[#14161A]/24 dark:border-[#D6B97A]/26'
                                       }`}
                                     >
                                       {isStrong ? (
-                                        <Check className="w-3 h-3 stroke-[3]" />
+                                        <StarGlyph className="w-2.5 h-2.5 text-[#F4F1EA] dark:text-[#090B0E]" />
                                       ) : isPartial ? (
                                         wDone
                                       ) : null}
@@ -1051,8 +1158,8 @@ export function TimetableSheet({
                               );
                             })}
 
-                            <td className={`${rowBorder} py-2.5 pl-2 pr-5 text-right font-mono tabular-nums align-middle`}>
-                              <span className="text-[12px] font-semibold text-[#1C261F] dark:text-[#F4ECE0]">
+                            <td className={`${rowBorder} py-2.5 pl-2 pr-5 sm:pr-6 text-right font-mono tabular-nums align-middle`}>
+                              <span className="text-[12px] font-medium text-[#8C6F34] dark:text-[#E7CA89]">
                                 {pct}%
                               </span>
                             </td>
@@ -1063,8 +1170,8 @@ export function TimetableSheet({
                   </table>
                 </div>
 
-                {/* Phase Progress Bars */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 sm:px-5 border-t border-[#8E6747]/15 dark:border-[#D9B568]/16 bg-[#FAF5EB]/70 dark:bg-[#16120E]">
+                {/* Phase Progress Hairlines */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 px-4 sm:px-6 py-4 border-t border-[#14161A]/10 dark:border-[#F4F1EA]/10">
                   {SPRINT_PHASES.map((phase) => {
                     const phaseWeekIsos = sprintWeeks
                       .filter((w) => phase.weekIndices.includes(w.weekIndex))
@@ -1081,17 +1188,22 @@ export function TimetableSheet({
                     }
                     const pPct = sched === 0 ? 0 : Math.round((done / sched) * 100);
                     return (
-                      <div key={phase.key} className="flex flex-col gap-1">
-                        <div className="flex items-center justify-between text-[11.5px]">
-                          <span className="font-semibold text-[#1C261F] dark:text-[#F4ECE0]">{phase.weekRange}</span>
-                          <span className="font-mono text-[#6C5E4E] dark:text-[#B0A28E] tabular-nums">
+                      <div key={phase.key} className="flex flex-col gap-1.5">
+                        <div className="flex items-center justify-between font-mono text-[10.5px]">
+                          <span className="text-[#14161A] dark:text-[#E4DFD5] uppercase tracking-[0.12em]">
+                            {phase.weekRange}
+                          </span>
+                          <span className="text-[#8C6F34] dark:text-[#D6B97A] tabular-nums">
                             {pPct}%
                           </span>
                         </div>
-                        <div className="h-1.5 rounded-full bg-[#E8DDCB] dark:bg-[#2A221B] overflow-hidden">
+                        <div className="h-[2.5px] rounded-full bg-[#14161A]/10 dark:bg-[#F4F1EA]/10 overflow-hidden">
                           <div
-                            className="h-full rounded-full bg-[#1D4A2E] dark:bg-[#4FA975] transition-all duration-300"
-                            style={{ width: `${pPct}%` }}
+                            className="h-full rounded-full transition-[width] duration-500"
+                            style={{
+                              width: `${pPct}%`,
+                              background: 'linear-gradient(90deg, #9C7A39 0%, #E7CA89 100%)',
+                            }}
                           />
                         </div>
                       </div>
@@ -1101,14 +1213,14 @@ export function TimetableSheet({
               </div>
             )}
 
-            {/* Weekly Reflection Strip — accessible in BOTH Week AND 90-Day views */}
+            {/* Weekly Reflection Log */}
             {(viewMode === 'weekly' || viewMode === 'ninety') && (
-              <div className="px-4 sm:px-5 py-3.5 border-t border-[#8E6747]/14 dark:border-[#D9B568]/16 bg-[#FAF5EB]/55 dark:bg-[#16120E]/85 flex flex-col gap-1.5">
+              <div className="px-4 sm:px-6 py-4 border-t border-[#14161A]/10 dark:border-[#F4F1EA]/10 flex flex-col gap-2">
                 <label
                   htmlFor="weekly-friction-note"
-                  className="text-[11.5px] font-semibold text-[#3E3328] dark:text-[#DDD2C1]"
+                  className="font-mono text-[10.5px] uppercase tracking-[0.16em] text-[#6A6760] dark:text-[#9E988D]"
                 >
-                  Weekly Reflection · {currentSprintWeek?.label ?? 'W1'}
+                  Observatory Log · {currentSprintWeek?.label ?? 'W1'}
                 </label>
                 <textarea
                   id="weekly-friction-note"
@@ -1116,8 +1228,8 @@ export function TimetableSheet({
                   rows={2}
                   value={reviewNoteText}
                   onChange={(e) => onChangeReviewNote(noteKey, e.target.value)}
-                  placeholder="What slowed me down this week? What tiny tweak protects next week's cubes?"
-                  className="themed-input w-full rounded-xl px-3.5 py-2 text-[13px] resize-none"
+                  placeholder="Note what kept your orbit steady this week—or one tiny adjustment for next week."
+                  className="w-full rounded-xl px-3.5 py-2.5 text-[13px] resize-none bg-[#14161A]/[0.03] dark:bg-[#090B0E]/75 border border-[#14161A]/12 dark:border-[#F4F1EA]/12 text-[#14161A] dark:text-[#F4F1EA] placeholder:text-[#8E8980] focus:outline-none focus:border-[#D6B97A]/70 focus:ring-2 focus:ring-[#D6B97A]/20"
                 />
               </div>
             )}
@@ -1125,7 +1237,7 @@ export function TimetableSheet({
         )}
       </section>
 
-      {/* 3. Upgraded Goal Editor Drawer (Pause + Delete PINNED in header, Save PINNED in footer!) */}
+      {/* 3. Goal Editor Drawer */}
       <OverlaySheet
         open={Boolean(editingGoal)}
         title="Edit Pinned Goal"
@@ -1177,7 +1289,7 @@ export function TimetableSheet({
               className="px-4 sm:px-5 py-3 bg-[#FFF5F2] dark:bg-[#3A1E1A] border-b border-[#C4553E]/25 dark:border-[#E07A67]/30 flex flex-wrap items-center justify-between gap-2"
             >
               <p className="text-[12.5px] text-[#1C261F] dark:text-[#F4ECE0] min-w-0">
-                Remove <strong className="font-semibold">&ldquo;{editingGoal.title}&rdquo;</strong> and its cube history?
+                Remove <strong className="font-semibold">&ldquo;{editingGoal.title}&rdquo;</strong> and its star history?
               </p>
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
@@ -1230,10 +1342,7 @@ export function TimetableSheet({
             noValidate
           >
             <div>
-              <label
-                htmlFor="edit-goal-title"
-                className="catalog-kicker block mb-1.5"
-              >
+              <label htmlFor="edit-goal-title" className="catalog-kicker block mb-1.5">
                 Goal Title
               </label>
               <input
@@ -1255,10 +1364,7 @@ export function TimetableSheet({
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label
-                  htmlFor="edit-goal-time"
-                  className="catalog-kicker block mb-1.5"
-                >
+                <label htmlFor="edit-goal-time" className="catalog-kicker block mb-1.5">
                   Time
                 </label>
                 <input
@@ -1271,10 +1377,7 @@ export function TimetableSheet({
               </div>
 
               <div>
-                <label
-                  htmlFor="edit-goal-tag"
-                  className="catalog-kicker block mb-1.5"
-                >
+                <label htmlFor="edit-goal-tag" className="catalog-kicker block mb-1.5">
                   Short Tag
                 </label>
                 <input
@@ -1289,9 +1392,7 @@ export function TimetableSheet({
             </div>
 
             <div>
-              <span className="catalog-kicker block mb-1.5">
-                Duration
-              </span>
+              <span className="catalog-kicker block mb-1.5">Duration</span>
               <div className="grid grid-cols-6 gap-1.5">
                 {DURATION_PRESETS.map((mins) => (
                   <button
@@ -1313,10 +1414,7 @@ export function TimetableSheet({
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label
-                  htmlFor="edit-goal-recurrence"
-                  className="catalog-kicker block mb-1.5"
-                >
+                <label htmlFor="edit-goal-recurrence" className="catalog-kicker block mb-1.5">
                   Repeat
                 </label>
                 <select
@@ -1334,10 +1432,7 @@ export function TimetableSheet({
               </div>
 
               <div>
-                <label
-                  htmlFor="edit-goal-phase"
-                  className="catalog-kicker block mb-1.5"
-                >
+                <label htmlFor="edit-goal-phase" className="catalog-kicker block mb-1.5">
                   90-Day Phase
                 </label>
                 <select

@@ -114,9 +114,17 @@ interface AdminSession {
   expiresAt: string;
 }
 
+interface StoredAdminCredential {
+  usernameNormalized: string;
+  passwordSalt: string;
+  passwordHash: string;
+  claimedAt: string;
+}
+
 interface TelemetryStoreData {
   version: 2;
   adminSessions: AdminSession[];
+  adminCredential?: StoredAdminCredential;
   testers: Record<string, TesterSnapshot>;
 }
 
@@ -352,6 +360,13 @@ export class TelemetryStore {
       this.lastIno = stat.ino;
       this.lastMtimeMs = stat.mtimeMs;
       this.lastSize = stat.size;
+      const claimed =
+        parsed.adminCredential &&
+        typeof parsed.adminCredential.usernameNormalized === 'string' &&
+        typeof parsed.adminCredential.passwordSalt === 'string' &&
+        typeof parsed.adminCredential.passwordHash === 'string'
+          ? parsed.adminCredential
+          : undefined;
       return {
         version: 2,
         adminSessions: Array.isArray(parsed.adminSessions)
@@ -360,6 +375,7 @@ export class TelemetryStore {
                 Boolean(s && typeof s.tokenHash === 'string' && typeof s.expiresAt === 'string'),
             )
           : [],
+        ...(claimed ? { adminCredential: claimed } : {}),
         testers: parsed.testers && typeof parsed.testers === 'object' ? parsed.testers : {},
       };
     } catch {
@@ -404,6 +420,26 @@ export class TelemetryStore {
     return this.data.adminSessions.length !== prev;
   }
 
+  private getEnvAdminIdentifier(): string {
+    const username = typeof process.env.ADMIN_USERNAME === 'string' ? process.env.ADMIN_USERNAME.trim() : '';
+    if (username) return username;
+    const altName = typeof process.env.ADMIN_NAME === 'string' ? process.env.ADMIN_NAME.trim() : '';
+    if (altName) return altName;
+    const email = typeof process.env.ADMIN_EMAIL === 'string' ? process.env.ADMIN_EMAIL.trim() : '';
+    return email;
+  }
+
+  private hashPasswordScrypt(password: string, saltHex: string): string {
+    return crypto.scryptSync(password, saltHex, 64).toString('hex');
+  }
+
+  public isAdminUsernameConfigured(): boolean {
+    return Boolean(
+      (typeof process.env.ADMIN_USERNAME === 'string' && process.env.ADMIN_USERNAME.trim().length > 0) ||
+      (typeof process.env.ADMIN_NAME === 'string' && process.env.ADMIN_NAME.trim().length > 0),
+    );
+  }
+
   public isAdminEmailConfigured(): boolean {
     return typeof process.env.ADMIN_EMAIL === 'string' && process.env.ADMIN_EMAIL.trim().length > 0;
   }
@@ -413,39 +449,33 @@ export class TelemetryStore {
   }
 
   public isAdminEnvConfigured(): boolean {
-    return this.isAdminEmailConfigured() && this.isAdminPasswordConfigured();
+    return (this.isAdminUsernameConfigured() || this.isAdminEmailConfigured()) && this.isAdminPasswordConfigured();
   }
 
-  public verifyAdminCredentialsAndCreateSession(
-    rawEmail: string,
-    rawPassword: string,
-  ):
-    | { ok: true; token: string; expiresAt: string }
-    | { ok: false; status: number; error: string } {
+  public isAdminClaimed(): boolean {
     this.syncFromDiskIfChanged();
-    if (!this.isAdminEnvConfigured()) {
-      return {
-        ok: false,
-        status: 503,
-        error: 'Admin access is locked until ADMIN_EMAIL and ADMIN_PASSWORD are set in server secrets.',
-      };
+    return Boolean(this.data.adminCredential?.usernameNormalized && this.data.adminCredential?.passwordHash);
+  }
+
+  public isAdminConfigured(): boolean {
+    return this.isAdminEnvConfigured() || this.isAdminClaimed();
+  }
+
+  public needsAdminSetup(): boolean {
+    return !this.isAdminConfigured();
+  }
+
+  private getActiveIdentityHash(): string | null {
+    if (this.isAdminEnvConfigured()) {
+      return hashToken(normalizeEmail(this.getEnvAdminIdentifier()));
     }
-
-    const expectedEmail = normalizeEmail(process.env.ADMIN_EMAIL || '');
-    const expectedPassword = (process.env.ADMIN_PASSWORD || '').trim();
-    const candidateEmail = normalizeEmail(rawEmail);
-    const candidatePassword = rawPassword.trim();
-
-    if (!candidateEmail || !candidatePassword) {
-      return { ok: false, status: 400, error: 'Enter both admin email and password.' };
+    if (this.data.adminCredential?.usernameNormalized) {
+      return hashToken(this.data.adminCredential.usernameNormalized);
     }
+    return null;
+  }
 
-    const emailOk = safeEqualStrings(candidateEmail, expectedEmail);
-    const passwordOk = safeEqualStrings(candidatePassword, expectedPassword);
-    if (!emailOk || !passwordOk) {
-      return { ok: false, status: 401, error: 'Incorrect admin email or password.' };
-    }
-
+  private createAdminSessionForIdentityHash(identityHash: string): { token: string; expiresAt: string } {
     const nowMs = Date.now();
     this.pruneExpiredSessions(nowMs);
     const token = crypto.randomBytes(32).toString('base64url');
@@ -453,26 +483,128 @@ export class TelemetryStore {
     const expiresAt = new Date(nowMs + ADMIN_SESSION_TTL_MS).toISOString();
     this.data.adminSessions.push({
       tokenHash: hashToken(token),
-      emailHash: hashToken(expectedEmail),
+      emailHash: identityHash,
       createdAt,
       expiresAt,
     });
     this.saveToDisk();
-    return { ok: true, token, expiresAt };
+    return { token, expiresAt };
+  }
+
+  /**
+   * One-time atomic first-run admin claim when no ADMIN_USERNAME/ADMIN_EMAIL + ADMIN_PASSWORD
+   * env secrets are configured yet. Locks itself immediately once claimed.
+   */
+  public claimInitialAdmin(
+    rawIdentifier: string,
+    rawPassword: string,
+  ):
+    | { ok: true; token: string; expiresAt: string }
+    | { ok: false; status: number; error: string } {
+    this.syncFromDiskIfChanged();
+    if (this.isAdminEnvConfigured()) {
+      return {
+        ok: false,
+        status: 409,
+        error: 'Admin credentials are managed by server environment secrets.',
+      };
+    }
+    if (this.data.adminCredential?.passwordHash) {
+      return {
+        ok: false,
+        status: 409,
+        error: 'Admin console has already been claimed. Sign in instead.',
+      };
+    }
+    const candidateId = normalizeEmail(rawIdentifier);
+    const candidatePassword = rawPassword.trim();
+    if (candidateId.length < 2 || candidateId.length > 64) {
+      return { ok: false, status: 400, error: 'Admin name must be 2–64 characters.' };
+    }
+    if (candidatePassword.length < 8 || candidatePassword.length > 128) {
+      return { ok: false, status: 400, error: 'Admin password must be at least 8 characters.' };
+    }
+    const salt = crypto.randomBytes(16).toString('hex');
+    const passwordHash = this.hashPasswordScrypt(candidatePassword, salt);
+    this.data.adminCredential = {
+      usernameNormalized: candidateId,
+      passwordSalt: salt,
+      passwordHash,
+      claimedAt: new Date().toISOString(),
+    };
+    const identityHash = hashToken(candidateId);
+    const session = this.createAdminSessionForIdentityHash(identityHash);
+    return { ok: true, ...session };
+  }
+
+  public verifyAdminCredentialsAndCreateSession(
+    rawIdentifier: string,
+    rawPassword: string,
+  ):
+    | { ok: true; token: string; expiresAt: string }
+    | { ok: false; status: number; error: string } {
+    this.syncFromDiskIfChanged();
+    const candidateId = normalizeEmail(rawIdentifier);
+    const candidatePassword = rawPassword.trim();
+
+    if (!candidateId || !candidatePassword) {
+      return { ok: false, status: 400, error: 'Enter both admin name and password.' };
+    }
+
+    // Configured env secrets ALWAYS override any claimed fallback hash
+    if (this.isAdminEnvConfigured()) {
+      const expectedIds = [
+        process.env.ADMIN_USERNAME,
+        process.env.ADMIN_NAME,
+        process.env.ADMIN_EMAIL,
+      ]
+        .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        .map((v) => normalizeEmail(v));
+      const expectedPassword = (process.env.ADMIN_PASSWORD || '').trim();
+      const idOk = expectedIds.some((expected) => safeEqualStrings(candidateId, expected));
+      const passwordOk = safeEqualStrings(candidatePassword, expectedPassword);
+      if (!idOk || !passwordOk) {
+        return { ok: false, status: 401, error: 'Incorrect admin name or password.' };
+      }
+      const identityHash = hashToken(normalizeEmail(this.getEnvAdminIdentifier()));
+      const session = this.createAdminSessionForIdentityHash(identityHash);
+      return { ok: true, ...session };
+    }
+
+    // First-run claimed scrypt credential fallback
+    const claimed = this.data.adminCredential;
+    if (!claimed) {
+      return {
+        ok: false,
+        status: 409,
+        error: 'Set up your admin login first before signing in.',
+      };
+    }
+
+    const idOk = safeEqualStrings(candidateId, claimed.usernameNormalized);
+    const candidateHash = this.hashPasswordScrypt(candidatePassword, claimed.passwordSalt);
+    const passwordOk = safeEqualHex(candidateHash, claimed.passwordHash);
+    if (!idOk || !passwordOk) {
+      return { ok: false, status: 401, error: 'Incorrect admin name or password.' };
+    }
+
+    const identityHash = hashToken(claimed.usernameNormalized);
+    const session = this.createAdminSessionForIdentityHash(identityHash);
+    return { ok: true, ...session };
   }
 
   public validateAdminSession(rawToken: string | null | undefined): boolean {
     if (!rawToken || rawToken.length < 16) return false;
-    if (!this.isAdminEnvConfigured()) return false;
     this.syncFromDiskIfChanged();
+    const expectedIdentityHash = this.getActiveIdentityHash();
+    if (!expectedIdentityHash) return false;
     const nowMs = Date.now();
     const pruned = this.pruneExpiredSessions(nowMs);
-    const expectedEmailHash = hashToken(normalizeEmail(process.env.ADMIN_EMAIL || ''));
     const tokenHash = hashToken(rawToken);
     const match = this.data.adminSessions.some(
       (s) =>
         safeEqualHex(s.tokenHash, tokenHash) &&
-        (!s.emailHash || safeEqualHex(s.emailHash, expectedEmailHash)),
+        (!s.emailHash || safeEqualHex(s.emailHash, expectedIdentityHash)),
     );
     if (pruned) this.saveToDisk();
     return match;

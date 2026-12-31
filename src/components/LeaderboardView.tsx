@@ -66,7 +66,6 @@ import {
 import { CompareMembersModal } from './CompareMembersModal';
 import { FairPlayWarningModal } from './FairPlayWarningModal';
 import { SaturnAvatar } from './SaturnAvatar';
-import { SeasonAtlasPanel } from './SeasonAtlasPanel';
 import { getCeremonyNotice, type CeremonyNotice } from '../utils/seasonAtlas';
 import type { SharedBookTask } from '../utils/atlasExtrasClient';
 import type { TaskItem } from '../types/assistant';
@@ -2065,17 +2064,6 @@ export function LeaderboardView({
           </button>
         </div>
       )}
-
-      <div className="mt-5">
-        <SeasonAtlasPanel
-          pastSeasons={pastSeasons}
-          currentSeasonNumber={currentSeasonNumber}
-          myLibraryId={selfServerLibraryId}
-          currentTasks={currentTasks}
-          onBorrowBook={onBorrowBook}
-          onNotify={onNotify}
-        />
-      </div>
 
       <FairPlayWarningModal
         warnings={fairPlayWarnings}

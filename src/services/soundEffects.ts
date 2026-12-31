@@ -969,3 +969,133 @@ export function playSaturnStartledSfx(enabled: boolean): void {
   }
 }
 
+/**
+ * Shimmering harmonic bell + fifth overtone when a Star Mapping node ignites.
+ */
+export function playCosmicNodeIgniteSfx(enabled: boolean): void {
+  if (!enabled) return;
+  try {
+    unlockSfxAudio();
+    playTone({
+      frequency: 587.33, // D5
+      endFrequency: 587.33,
+      durationSec: 0.24,
+      peakVolume: 0.034,
+      type: 'sine',
+      filterCutoffHz: 3200,
+    });
+    playTone({
+      frequency: 880, // A5 crystalline fifth
+      endFrequency: 884,
+      durationSec: 0.34,
+      delaySec: 0.045,
+      peakVolume: 0.024,
+      type: 'sine',
+      filterCutoffHz: 4200,
+    });
+    playTone({
+      frequency: 1174.66, // D6 starlight glint
+      endFrequency: 1174.66,
+      durationSec: 0.42,
+      delaySec: 0.085,
+      peakVolume: 0.014,
+      type: 'sine',
+      filterCutoffHz: 5200,
+    });
+  } catch {
+    // Ignore audio synthesis failures
+  }
+}
+
+/**
+ * Silky filtered frequency glide when switching tabs or Star Mapping horizons (Week/Month/90-Day).
+ */
+export function playCosmicWarpSfx(enabled: boolean): void {
+  if (!enabled) return;
+  try {
+    unlockSfxAudio();
+    playTone({
+      frequency: 196,
+      endFrequency: 392,
+      durationSec: 0.14,
+      peakVolume: 0.02,
+      type: 'sine',
+      filterCutoffHz: 980,
+    });
+    playTone({
+      frequency: 587.33,
+      endFrequency: 440,
+      durationSec: 0.16,
+      delaySec: 0.04,
+      peakVolume: 0.012,
+      type: 'triangle',
+      filterCutoffHz: 1800,
+    });
+  } catch {
+    // Ignore audio synthesis failures
+  }
+}
+
+/**
+ * Resonant deep-space sonar ping when opening Orbiter or asking Saturn to analyze a rival.
+ */
+export function playCosmicPulseSfx(enabled: boolean): void {
+  if (!enabled) return;
+  try {
+    unlockSfxAudio();
+    playTone({
+      frequency: 329.63, // E4
+      endFrequency: 332,
+      durationSec: 0.42,
+      peakVolume: 0.032,
+      type: 'sine',
+      filterCutoffHz: 1600,
+    });
+    playTone({
+      frequency: 659.25, // E5 echo
+      endFrequency: 659.25,
+      durationSec: 0.36,
+      delaySec: 0.09,
+      peakVolume: 0.018,
+      type: 'sine',
+      filterCutoffHz: 2600,
+    });
+  } catch {
+    // Ignore audio synthesis failures
+  }
+}
+
+/**
+ * Grand ascending celestial chord arpeggio for planet unlocks & Daily Apogee celebrations.
+ */
+export function playCosmicUnlockFanfareSfx(enabled: boolean): void {
+  if (!enabled) return;
+  try {
+    unlockSfxAudio();
+    // Dmaj9 celestial bloom: D4, A4, C#5, E5, F#5, A5
+    const notes = [293.66, 440, 554.37, 659.25, 739.99, 880];
+    notes.forEach((freq, idx) => {
+      playTone({
+        frequency: freq,
+        endFrequency: freq * 1.003,
+        durationSec: 0.65 + idx * 0.08,
+        delaySec: idx * 0.065,
+        peakVolume: Math.max(0.014, 0.032 - idx * 0.0025),
+        type: 'sine',
+        filterCutoffHz: 3600,
+      });
+    });
+    // High harmonic shimmer tail
+    playTone({
+      frequency: 1479.98, // F#6
+      endFrequency: 1479.98,
+      durationSec: 0.85,
+      delaySec: 0.38,
+      peakVolume: 0.011,
+      type: 'sine',
+      filterCutoffHz: 5800,
+    });
+  } catch {
+    // Ignore audio synthesis failures
+  }
+}

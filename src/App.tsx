@@ -2,10 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AppShell } from './components/AppShell';
 import { AssistantPanel } from './components/AssistantPanel';
 import { BlueprintPreviewSheet } from './components/BlueprintPreviewSheet';
+import { CosmicMomentOverlay, CosmicShowcaseModal } from './components/CosmicMomentOverlay';
 import { FocusView } from './components/FocusView';
 import { FutureDateModal } from './components/FutureDateModal';
 import { LeaderboardView } from './components/LeaderboardView';
-import { UniversesHub } from './components/UniversesHub';
+import { GalaxiesHub } from './components/GalaxiesHub';
+import { MemberCardSheet } from './components/MemberCardSheet';
+import { OrbiterPanel } from './components/OrbiterPanel';
+import { OverlaySheet } from './components/OverlaySheet';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import {
   TesterAccessGate,
@@ -29,6 +33,24 @@ import {
   type AuthSuccessPayload,
   type TourStage,
 } from './components/WelcomeTutorial';
+import {
+  computeStellarSnapshot,
+  createApogeeMoment,
+  createFirstGalaxyMoment,
+  createFirstTaskMoment,
+  createFocusMoment,
+  createGuideMoment,
+  createKeeperMoment,
+  createPlanetMoment,
+  detectNewPlanetUnlocks,
+  loadCosmicMemory,
+  saveCosmicMemory,
+  seedMemoryFromSnapshot,
+  sortMomentQueue,
+  type CosmicGuideId,
+  type CosmicMoment,
+  type CosmicMomentsMemory,
+} from './utils/stellarProgression';
 import type { TaskFilterMode } from './utils/libraryHelpers';
 import { useMotionPreferences } from './hooks/useMotionPreferences';
 import {
@@ -110,6 +132,8 @@ import {
   playFilterSfx,
   playFocusPauseSfx,
   playFocusStartSfx,
+  playCosmicPulseSfx,
+  playCosmicWarpSfx,
   playGoalPinSfx,
   playMessageReplySfx,
   playMessageSendSfx,
@@ -261,6 +285,25 @@ export default function App() {
   const [isGeneratingPlan, setIsGeneratingPlan] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMode, setFilterMode] = useState<TaskFilterMode>('all');
+  const [orbiterDrawerOpen, setOrbiterDrawerOpen] = useState(false);
+  const [selectedOrbiterRivalId, setSelectedOrbiterRivalId] = useState<string | null>(null);
+  const [saturnDrawerOpen, setSaturnDrawerOpen] = useState(false);
+  const [memberCardId, setMemberCardId] = useState<string | null>(null);
+  const cosmicMemoryRef = useRef<CosmicMomentsMemory | null>(null);
+  if (cosmicMemoryRef.current === null) {
+    cosmicMemoryRef.current = loadCosmicMemory();
+  }
+  const [cosmicQueue, setCosmicQueue] = useState<CosmicMoment[]>([]);
+  const [showcaseOpen, setShowcaseOpen] = useState(false);
+  const [observatoryPulseNonce, setObservatoryPulseNonce] = useState(0);
+  const [galaxyComposerPrefill, setGalaxyComposerPrefill] = useState<{
+    mode: 'story' | 'post';
+    text: string;
+  } | null>(null);
+  const [preferredGalaxyTab, setPreferredGalaxyTab] = useState<{
+    tab: 'feed' | 'discover' | 'ranks';
+    nonce: number;
+  } | null>(null);
   const [tourStage, setTourStage] = useState<TourStage>(() => {
     if (typeof window !== 'undefined' && window.location.search.includes('autostart=1')) {
       return 'closed';
@@ -807,10 +850,27 @@ export default function App() {
       setIsFocusRunning(false);
       setCompletedSessionMinutes(earned);
       playTimerEndSfx(state.preferences.soundEnabled);
+      const nextTodayFocus = state.todayFocusMinutes + earned;
       setState((prev) => ({
         ...prev,
         todayFocusMinutes: prev.todayFocusMinutes + earned,
       }));
+      const prevMem = cosmicMemoryRef.current ?? loadCosmicMemory();
+      const isPb = earned > prevMem.bestFocusSessionMinutes;
+      const focusMoment = createFocusMoment({
+        minutes: earned,
+        todayFocusMinutes: nextTodayFocus,
+        isPersonalBest: isPb,
+      });
+      setCosmicQueue((q) =>
+        q.some((m) => m.id === focusMoment.id) ? q : sortMomentQueue([...q, focusMoment]),
+      );
+      if (isPb) {
+        const updated = { ...prevMem, bestFocusSessionMinutes: earned };
+        cosmicMemoryRef.current = updated;
+        saveCosmicMemory(updated);
+      }
+      setObservatoryPulseNonce((n) => n + 1);
       showToast({
         title: 'Focus session complete',
         detail: `${earned}m block logged to Your Journey.`,
@@ -822,6 +882,7 @@ export default function App() {
     focusSecondsLeft,
     state.preferences.soundEnabled,
     state.preferences.focusMinutes,
+    state.todayFocusMinutes,
     showToast,
   ]);
 
@@ -983,6 +1044,226 @@ export default function App() {
       }),
     [state.tasks, pinnedGoals, state.history, state.todayFocusMinutes, companionContext.activeStreak],
   );
+
+  const stellarSnapshot = useMemo(
+    () =>
+      computeStellarSnapshot({
+        tasks: state.tasks,
+        pinnedGoals,
+        history: state.history,
+        todayFocusMinutes: state.todayFocusMinutes,
+        activeStreak: companionContext.activeStreak,
+      }),
+    [state.tasks, pinnedGoals, state.history, state.todayFocusMinutes, companionContext.activeStreak],
+  );
+
+  const enqueueCosmicMoment = useCallback((moment: CosmicMoment) => {
+    setCosmicQueue((prev) => {
+      if (prev.some((m) => m.id === moment.id)) return prev;
+      return sortMomentQueue([...prev, moment]);
+    });
+  }, []);
+
+  const triggerGuideIfUnseen = useCallback(
+    (guideId: CosmicGuideId) => {
+      if (tourStage !== 'closed') return;
+      const prev = cosmicMemoryRef.current ?? loadCosmicMemory();
+      if (prev.guidesDisabled || prev.seenGuides[guideId]) return;
+      const next: CosmicMomentsMemory = {
+        ...prev,
+        seenGuides: { ...prev.seenGuides, [guideId]: true },
+      };
+      cosmicMemoryRef.current = next;
+      saveCosmicMemory(next);
+      enqueueCosmicMoment(createGuideMoment(guideId));
+    },
+    [tourStage, enqueueCosmicMoment],
+  );
+
+  const handleDismissCosmicMoment = useCallback(() => {
+    setCosmicQueue((prev) => prev.slice(1));
+  }, []);
+
+  const handleDisableCosmicGuides = useCallback(() => {
+    const prev = cosmicMemoryRef.current ?? loadCosmicMemory();
+    const next: CosmicMomentsMemory = { ...prev, guidesDisabled: true };
+    cosmicMemoryRef.current = next;
+    saveCosmicMemory(next);
+    setCosmicQueue((q) => q.filter((m) => m.kind !== 'guide'));
+  }, []);
+
+  const handleReplayGuide = useCallback(
+    (guideId: CosmicGuideId) => {
+      enqueueCosmicMoment(createGuideMoment(guideId));
+    },
+    [enqueueCosmicMoment],
+  );
+
+  // Seed baseline milestones once, then celebrate newly unlocked planets & daily apogee
+  useEffect(() => {
+    const prev = cosmicMemoryRef.current ?? loadCosmicMemory();
+    if (!prev.initialized) {
+      const seeded = seedMemoryFromSnapshot(prev, stellarSnapshot, state.activeDateIso);
+      cosmicMemoryRef.current = seeded;
+      saveCosmicMemory(seeded);
+      return;
+    }
+
+    const newPlanets = detectNewPlanetUnlocks(prev, stellarSnapshot);
+    const nextUnlocked = { ...prev.unlockedPlanetIds };
+    const nextMilestones = { ...prev.celebratedMilestones };
+    let nextAllDoneDate = prev.lastAllDoneDateIso;
+    let changed = false;
+    const toEnqueue: CosmicMoment[] = [];
+
+    for (const planet of newPlanets) {
+      nextUnlocked[planet.id] = true;
+      const mid = `planet:${planet.id}`;
+      if (!nextMilestones[mid]) {
+        nextMilestones[mid] = true;
+        toEnqueue.push(createPlanetMoment(planet));
+        changed = true;
+      }
+    }
+
+    if (stellarSnapshot.completedToday >= 1 && !nextMilestones['milestone:first-task']) {
+      nextMilestones['milestone:first-task'] = true;
+      const firstTitle = state.tasks.find((t) => t.completed)?.title || 'First task';
+      toEnqueue.push(createFirstTaskMoment(firstTitle));
+      changed = true;
+    }
+
+    const allDoneNow =
+      stellarSnapshot.totalToday > 0 &&
+      stellarSnapshot.completedToday >= stellarSnapshot.totalToday;
+    if (allDoneNow && nextAllDoneDate !== state.activeDateIso && tourStage === 'closed') {
+      nextAllDoneDate = state.activeDateIso;
+      toEnqueue.push(
+        createApogeeMoment({
+          dateIso: state.activeDateIso,
+          completedCount: stellarSnapshot.completedToday,
+          streak: stellarSnapshot.activeStreak,
+        }),
+      );
+      changed = true;
+    }
+
+    if (!changed) return;
+    const updated: CosmicMomentsMemory = {
+      ...prev,
+      unlockedPlanetIds: nextUnlocked,
+      celebratedMilestones: nextMilestones,
+      lastAllDoneDateIso: nextAllDoneDate,
+    };
+    cosmicMemoryRef.current = updated;
+    saveCosmicMemory(updated);
+    for (const moment of toEnqueue) {
+      enqueueCosmicMoment(moment);
+    }
+  }, [stellarSnapshot, state.activeDateIso, state.tasks, tourStage, enqueueCosmicMoment]);
+
+  // First-visit 3D guide triggers for main tabs & utility drawers
+  useEffect(() => {
+    if (tourStage !== 'closed') return;
+    if (
+      activeTab === 'shelves' ||
+      activeTab === 'timetable' ||
+      activeTab === 'universes' ||
+      activeTab === 'focus'
+    ) {
+      triggerGuideIfUnseen(activeTab);
+    }
+  }, [activeTab, tourStage, triggerGuideIfUnseen]);
+
+  useEffect(() => {
+    if (orbiterDrawerOpen && tourStage === 'closed') {
+      triggerGuideIfUnseen('orbiter');
+    }
+  }, [orbiterDrawerOpen, tourStage, triggerGuideIfUnseen]);
+
+  useEffect(() => {
+    if (saturnDrawerOpen && tourStage === 'closed') {
+      triggerGuideIfUnseen('saturn');
+    }
+  }, [saturnDrawerOpen, tourStage, triggerGuideIfUnseen]);
+
+  const handleGalaxyNotify = useCallback(
+    (message: string, tone?: 'info' | 'success' | 'error') => {
+      showToast({
+        title: message,
+        detail: '',
+        tone: tone === 'error' ? 'amber' : tone === 'info' ? 'indigo' : 'emerald',
+      });
+    },
+    [showToast],
+  );
+
+  const handleOpenMemberCard = useCallback((libId: string) => {
+    setMemberCardId(libId);
+  }, []);
+
+  const handleOpenOrbiterWithRival = useCallback((libId?: string) => {
+    playCosmicPulseSfx(latestStateRef.current.preferences.soundEnabled);
+    if (libId) setSelectedOrbiterRivalId(libId);
+    setMemberCardId(null);
+    setSaturnDrawerOpen(false);
+    setOrbiterDrawerOpen(true);
+  }, []);
+
+  const handleRequireSignInForSocial = useCallback(() => {
+    setMemberCardId(null);
+    setProfileSubTab('identity');
+    setActiveTab('profile');
+  }, []);
+
+  const handleKeeperSaved = useCallback(
+    (count: number, limit: number) => {
+      const prev = cosmicMemoryRef.current ?? loadCosmicMemory();
+      const key = count >= limit ? 'milestone:keepers-full' : 'milestone:first-keeper';
+      if (prev.celebratedMilestones[key]) return;
+      const next: CosmicMomentsMemory = {
+        ...prev,
+        celebratedMilestones: { ...prev.celebratedMilestones, [key]: true },
+      };
+      cosmicMemoryRef.current = next;
+      saveCosmicMemory(next);
+      enqueueCosmicMoment(createKeeperMoment({ count, limit }));
+    },
+    [enqueueCosmicMoment],
+  );
+
+  const handleFirstGalaxyJoined = useCallback(
+    (galaxyName: string) => {
+      const prev = cosmicMemoryRef.current ?? loadCosmicMemory();
+      if (prev.celebratedMilestones['milestone:first-galaxy']) return;
+      const next: CosmicMomentsMemory = {
+        ...prev,
+        celebratedMilestones: {
+          ...prev.celebratedMilestones,
+          'milestone:first-galaxy': true,
+        },
+      };
+      cosmicMemoryRef.current = next;
+      saveCosmicMemory(next);
+      enqueueCosmicMoment(createFirstGalaxyMoment(galaxyName));
+    },
+    [enqueueCosmicMoment],
+  );
+
+  const sendCompanionChatRef = useRef<((text: string) => Promise<void>) | null>(null);
+
+  const handleAskSaturnRival = useCallback((rivalName: string, xpGap: number) => {
+    playCosmicPulseSfx(latestStateRef.current.preferences.soundEnabled);
+    setOrbiterDrawerOpen(false);
+    setSaturnDrawerOpen(true);
+    const prompt =
+      xpGap > 0
+        ? `Scout ${rivalName} (${xpGap} XP ahead of me). Give me 2 quiet moves today to close the gap without burning out.`
+        : `I am currently ahead of ${rivalName}. Give me 1 sharp habit check to protect my lead today.`;
+    queueMicrotask(() => {
+      void sendCompanionChatRef.current?.(prompt);
+    });
+  }, []);
 
   // Auto-provision a unique Library ID once and keep offline identity registry updated
   useEffect(() => {
@@ -1537,6 +1818,9 @@ export default function App() {
       showToast,
     ],
   );
+  useEffect(() => {
+    sendCompanionChatRef.current = handleSendCompanionChat;
+  }, [handleSendCompanionChat]);
 
   const handleClearCompanionChat = useCallback(() => {
     playDeleteSfx(latestStateRef.current.preferences.soundEnabled);
@@ -1549,7 +1833,7 @@ export default function App() {
   // --- Unified 5-Tab Navigation & Planner Handlers ---
   const handleSelectTab = useCallback((nextTab: AppTab) => {
     const currentTab = activeTabRef.current;
-    playNavTabSfx(latestStateRef.current.preferences.soundEnabled);
+    playCosmicWarpSfx(latestStateRef.current.preferences.soundEnabled);
     if (typeof window !== 'undefined') {
       tabScrollMapRef.current[currentTab] = window.scrollY;
     }
@@ -1967,11 +2251,18 @@ export default function App() {
       );
       const updated = nextTasks.find((t) => t.id === id);
       if (updated?.completed) {
-        playCompleteSfx(prev.preferences.soundEnabled);
         const allNowDone = nextTasks.length > 0 && nextTasks.every((t) => t.completed);
-        triggerSaturnMoment(allNowDone ? 'allDone' : 'taskDone', allNowDone ? 1900 : 1200);
+        const soundEnabled = prev.preferences.soundEnabled;
+        queueMicrotask(() => {
+          playCompleteSfx(soundEnabled);
+          setObservatoryPulseNonce((n) => n + 1);
+          triggerSaturnMoment(allNowDone ? 'allDone' : 'taskDone', allNowDone ? 1900 : 1200);
+        });
       } else {
-        playUncheckSfx(prev.preferences.soundEnabled);
+        const soundEnabled = prev.preferences.soundEnabled;
+        queueMicrotask(() => {
+          playUncheckSfx(soundEnabled);
+        });
       }
       return {
         ...prev,
@@ -3458,6 +3749,17 @@ export default function App() {
         onOpenQuickAdd={() =>
           handleOpenAddDrawer(activeTab === 'timetable' ? 'primary' : 'secondary', null)
         }
+        onOpenProfileDrawer={() => handleSelectTab('profile')}
+        onOpenSaturnDrawer={() => {
+          playCosmicPulseSfx(state.preferences.soundEnabled);
+          setOrbiterDrawerOpen(false);
+          setSaturnDrawerOpen(true);
+        }}
+        onOpenOrbiterDrawer={() => {
+          playCosmicPulseSfx(state.preferences.soundEnabled);
+          setSaturnDrawerOpen(false);
+          setOrbiterDrawerOpen(true);
+        }}
       >
         {activeTab === 'shelves' && (
           <ShelvesView
@@ -3523,78 +3825,53 @@ export default function App() {
             onDeleteCustomTemplate={handleDeleteCustomTemplate}
             onBlockedFutureDate={handleBlockedFutureDate}
             onTapSfx={() => playTapSfx(state.preferences.soundEnabled)}
-          />
-        )}
-
-        {activeTab === 'universes' && (
-          <UniversesHub
-            profile={profileForPanel}
-            existingTasks={state.tasks}
-            workSchedule={workSchedule}
-            localFallbackXp={libraryScore.totalXp}
-            onJoinFocus={() => setActiveTab('focus')}
-            onAddOrbitSessionToTimetable={(session) => {
-              const dt = new Date(session.startAtIso);
-              const pad = (n: number) => String(n).padStart(2, '0');
-              const valid = Number.isFinite(dt.getTime());
-              const timeStr = valid ? `${pad(dt.getHours())}:${pad(dt.getMinutes())}` : '18:00';
-              const dateIso = valid
-                ? `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`
-                : undefined;
+            myLibraryId={profileForPanel.libraryId ?? null}
+            onBorrowBook={(book) => {
               setState((prev) => {
-                let nextShelves = prev.shelves;
-                let targetShelfId = prev.shelves[0]?.id;
-                if (!targetShelfId) {
-                  const shelf = createShelf('Orbit Sessions', 'Flexible', 'indigo');
-                  nextShelves = [shelf];
-                  targetShelfId = shelf.id;
-                }
-                const task = createTask(session.title, timeStr, targetShelfId, {
-                  estimatedMinutes: session.durationMinutes,
-                  recurrence: 'once',
-                  priority: 'normal',
-                  scheduledDateIso: dateIso ?? prev.activeDateIso,
-                });
-                return {
-                  ...prev,
-                  shelves: openOnlyShelf(nextShelves, targetShelfId),
-                  tasks: sortTasksByTime([...prev.tasks, task]),
-                };
-              });
-              showToast({
-                title: 'Orbit Session added',
-                detail: `${session.title} at ${timeStr} (${session.durationMinutes}m).`,
-                tone: 'emerald',
-              });
-            }}
-            onConfirmFlightPlan={(blocks) => {
-              setState((prev) => {
-                let nextShelves = prev.shelves;
-                let targetShelfId = prev.shelves[0]?.id;
-                if (!targetShelfId) {
-                  const shelf = createShelf('Flight Plan', 'Flexible', 'indigo');
-                  nextShelves = [shelf];
-                  targetShelfId = shelf.id;
-                }
-                const createdTasks = blocks.map((b) =>
-                  createTask(b.title, b.time, targetShelfId!, {
-                    estimatedMinutes: b.durationMinutes,
+                const shelf = createShelf(book.title.slice(0, 32), 'Borrowed', 'indigo');
+                const createdTasks = book.tasks.map((t) =>
+                  createTask(t.title, t.time || '09:00', shelf.id, {
+                    estimatedMinutes: t.durationMinutes || 30,
                     recurrence: 'once',
-                    priority: b.kind === 'goal' ? 'core' : 'normal',
+                    priority: 'normal',
                     scheduledDateIso: prev.activeDateIso,
                   }),
                 );
                 return {
                   ...prev,
-                  shelves: openOnlyShelf(nextShelves, targetShelfId!),
+                  shelves: openOnlyShelf([...prev.shelves, shelf], shelf.id),
                   tasks: sortTasksByTime([...prev.tasks, ...createdTasks]),
                 };
               });
             }}
-            onNotify={(title, detail, tone = 'emerald') =>
-              showToast({ title, detail: detail ?? '', tone })
-            }
-            ranksContent={
+            onNotify={handleGalaxyNotify}
+            stellarSnapshot={stellarSnapshot}
+            pulseNonce={observatoryPulseNonce}
+            themeMode={themeMode}
+            liteEffects={liteEffects}
+            onOpenShowcase={() => setShowcaseOpen(true)}
+            onToggleTask={handleToggleComplete}
+            soundEnabled={state.preferences.soundEnabled}
+          />
+        )}
+
+        {activeTab === 'universes' && (
+          <GalaxiesHub
+            isSignedIn={Boolean(profileForPanel.libraryId)}
+            selfLibraryId={profileForPanel.libraryId ?? ''}
+            mainGoal={profileForPanel.mainGoal}
+            todayTasks={sortedTasks}
+            onToggleTask={handleToggleComplete}
+            onOpenMemberCard={handleOpenMemberCard}
+            onOpenOrbiter={handleOpenOrbiterWithRival}
+            onRequireSignIn={handleRequireSignInForSocial}
+            onKeeperSaved={handleKeeperSaved}
+            onFirstGalaxyJoined={handleFirstGalaxyJoined}
+            composerPrefill={galaxyComposerPrefill}
+            onClearComposerPrefill={() => setGalaxyComposerPrefill(null)}
+            preferredTab={preferredGalaxyTab}
+            onNotify={handleGalaxyNotify}
+            leaderboardSlot={
               <LeaderboardView
                 profile={profileForPanel}
                 score={libraryScore}
@@ -3610,24 +3887,6 @@ export default function App() {
                 saturnAvatar={saturnAvatar}
                 liteEffects={liteEffects}
                 currentTasks={state.tasks}
-                onBorrowBook={(book) => {
-                  setState((prev) => {
-                    const shelf = createShelf(book.title.slice(0, 32), 'Borrowed', 'indigo');
-                    const createdTasks = book.tasks.map((t) =>
-                      createTask(t.title, t.time || '09:00', shelf.id, {
-                        estimatedMinutes: t.durationMinutes || 30,
-                        recurrence: 'once',
-                        priority: 'normal',
-                        scheduledDateIso: prev.activeDateIso,
-                      }),
-                    );
-                    return {
-                      ...prev,
-                      shelves: openOnlyShelf([...prev.shelves, shelf], shelf.id),
-                      tasks: sortTasksByTime([...prev.tasks, ...createdTasks]),
-                    };
-                  });
-                }}
                 onUpdateProfile={handleUpdateLeaderboardProfile}
                 onSelectSaturnAvatar={handleSelectSaturnAvatar}
                 onOfflineLogin={handleOfflineLogin}
@@ -3666,6 +3925,13 @@ export default function App() {
             onToggleQuietMode={handleToggleQuietMode}
             completedSessionMinutes={completedSessionMinutes}
             onDismissCompletedSession={() => setCompletedSessionMinutes(null)}
+            onShareStory={(mins) => {
+              setGalaxyComposerPrefill({
+                mode: 'story',
+                text: `Finished a ${mins}m focused session!`,
+              });
+              setActiveTab('universes');
+            }}
             onOpenMoments={() => {
               setProfileSubTab('moments');
               setActiveTab('profile');
@@ -3778,6 +4044,8 @@ export default function App() {
             onToggleMorningNote={handleToggleMorningNote}
             onToggleEveningNote={handleToggleEveningNote}
             onReplayTour={handleReplayTour}
+            unlockedPlanetsCount={stellarSnapshot.unlockedCount}
+            onOpenShowcase={() => setShowcaseOpen(true)}
             onExportData={handleExportData}
             onImportData={handleImportData}
             onResetAppData={handleResetAppData}
@@ -3883,6 +4151,153 @@ export default function App() {
         themeMode={themeMode}
         onVerified={handleAccessVerified}
         onClose={() => setAccessGateOpen(false)}
+      />
+
+      {/* Dedicated Slide-Over Drawers: Orbiter, Saturn & Global Member Card */}
+      <OverlaySheet
+        open={orbiterDrawerOpen}
+        onClose={() => setOrbiterDrawerOpen(false)}
+        title="Orbiter"
+        subtitle="Rival races, Flight Plan & Binary Stars"
+        widthClass="sm:max-w-[580px]"
+      >
+        <OrbiterPanel
+          existingTasks={state.tasks}
+          workSchedule={workSchedule}
+          localFallbackXp={libraryScore.totalXp}
+          initialRivalId={selectedOrbiterRivalId}
+          onAskSaturnRival={handleAskSaturnRival}
+          onJumpToRanks={() => {
+            setOrbiterDrawerOpen(false);
+            setPreferredGalaxyTab((prev) => ({ tab: 'ranks', nonce: (prev?.nonce ?? 0) + 1 }));
+            setActiveTab('universes');
+            playCosmicWarpSfx(state.preferences.soundEnabled);
+          }}
+          onConfirmFlightPlan={(blocks) => {
+            setState((prev) => {
+              let nextShelves = prev.shelves;
+              let targetShelfId = prev.shelves[0]?.id;
+              if (!targetShelfId) {
+                const shelf = createShelf('Flight Plan', 'Flexible', 'indigo');
+                nextShelves = [shelf];
+                targetShelfId = shelf.id;
+              }
+              const createdTasks = blocks.map((b) =>
+                createTask(b.title, b.time, targetShelfId!, {
+                  estimatedMinutes: b.durationMinutes,
+                  recurrence: 'once',
+                  priority: b.kind === 'goal' ? 'core' : 'normal',
+                  scheduledDateIso: prev.activeDateIso,
+                }),
+              );
+              return {
+                ...prev,
+                shelves: openOnlyShelf(nextShelves, targetShelfId!),
+                tasks: sortTasksByTime([...prev.tasks, ...createdTasks]),
+              };
+            });
+          }}
+          onNotify={(title, detail, tone = 'emerald') =>
+            showToast({ title, detail: detail ?? '', tone })
+          }
+        />
+      </OverlaySheet>
+
+      <OverlaySheet
+        open={saturnDrawerOpen}
+        onClose={() => setSaturnDrawerOpen(false)}
+        title="Saturn"
+        subtitle="Your calm study companion"
+        widthClass="sm:max-w-[580px]"
+      >
+        <AssistantPanel
+          context={companionContext}
+          quickCommands={personalizedQuickCommands}
+          messages={companionMessages}
+          isChatting={isChatting}
+          isGeneratingPlan={isGeneratingPlan}
+          isSpeaking={isSpeaking}
+          isBusyVoice={isBusyVoice}
+          voiceStatus={voiceStatus}
+          voicePreset={state.preferences.voicePreset}
+          onSelectVoicePreset={handleSelectVoicePreset}
+          saturnStyle={saturnStyle}
+          onSelectSaturnStyle={handleSetSaturnStyle}
+          onSendChat={(text) => {
+            void handleSendCompanionChat(text);
+          }}
+          onClearChat={handleClearCompanionChat}
+          onSpeakText={speakSoftFemale}
+          onStopSpeaking={handleStopSpeaking}
+          onBriefing={() => {
+            void handleBriefing();
+          }}
+          onNextTask={handleNextTask}
+          onGenerateGoalPlan={(goal, mins) => {
+            void handleGenerateGoalPlan(goal, mins);
+          }}
+          onTapSfx={() => playTapSfx(state.preferences.soundEnabled)}
+          dailyNote={activeDailyNote}
+          onDismissDailyNote={handleDismissDailyNote}
+          onSaveReflectionNote={handleSaveWeeklyReflectionNote}
+          comebackPlan={comebackPlan}
+          onStartComeback={handleStartComeback}
+          pendingConfirm={
+            pendingConfirm
+              ? { reason: pendingConfirm.reason, summaries: pendingConfirm.summaries }
+              : null
+          }
+          onConfirmPending={handleConfirmPending}
+          onCancelPending={handleCancelPending}
+          liteEffects={liteEffects}
+          saturnMoment={resolvedSaturnMoment}
+          saturnAvatar={saturnAvatar}
+          saturnMood={saturnMood}
+          onSelectSaturnAvatar={handleSelectSaturnAvatar}
+          onSaturnReaction={handleSaturnReaction}
+          onTapPurr={handleSaturnPurr}
+          onSleepNotice={handleSaturnSleepNotice}
+          inviteLocked={Boolean(accessStatus?.required && !accessStatus.authenticated)}
+          testerLabel={accessStatus?.label ?? null}
+          onOpenAccessGate={() => setAccessGateOpen(true)}
+          onRankSnapshotLoaded={setSaturnRankSnapshot}
+        />
+      </OverlaySheet>
+
+      <MemberCardSheet
+        libraryId={memberCardId}
+        isSignedIn={Boolean(profileForPanel.libraryId)}
+        onClose={() => setMemberCardId(null)}
+        onOpenOrbiter={handleOpenOrbiterWithRival}
+        onRequireSignIn={handleRequireSignInForSocial}
+        onNotify={handleGalaxyNotify}
+      />
+
+      <CosmicMomentOverlay
+        moment={cosmicQueue[0] ?? null}
+        queueCount={Math.max(0, cosmicQueue.length - 1)}
+        themeMode={themeMode}
+        liteEffects={liteEffects}
+        soundEnabled={state.preferences.soundEnabled}
+        onDismiss={handleDismissCosmicMoment}
+        onDisableGuides={handleDisableCosmicGuides}
+        onShareMoment={(text) => {
+          setGalaxyComposerPrefill({ mode: 'story', text });
+          setActiveTab('universes');
+        }}
+      />
+
+      <CosmicShowcaseModal
+        open={showcaseOpen}
+        planets={stellarSnapshot.planets}
+        luminosityPct={stellarSnapshot.luminosityPct}
+        activeStreak={stellarSnapshot.activeStreak}
+        lifetimeTasks={stellarSnapshot.lifetimeTasks}
+        lifetimeFocusMinutes={stellarSnapshot.lifetimeFocusMinutes}
+        themeMode={themeMode}
+        liteEffects={liteEffects}
+        onClose={() => setShowcaseOpen(false)}
+        onReplayGuide={handleReplayGuide}
       />
 
       <ToastBanner toast={toast} onDismiss={() => setToast(null)} />
